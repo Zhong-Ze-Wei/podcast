@@ -50,3 +50,10 @@ def test_daily_lookups_are_indexed():
     ensure_indexes(db)
     assert (("date",), {}) in db.daily_reports.indexes
     assert (("key",), {}) in db.daily_notes.indexes
+
+
+def test_keep_existing_unique_daily_index_in_place():
+    db = RecordingDB()
+    db.daily_reports.list_indexes = lambda: [{"key": {"date": 1}, "unique": True}]
+    ensure_indexes(db)
+    assert (("date",), {}) not in db.daily_reports.indexes

@@ -119,8 +119,10 @@ def ensure_indexes(db):
     db.feeds.create_index([("updated_at", -1), ("_id", -1)])
     db.transcripts.create_index([("updated_at", -1), ("_id", -1)])
     db.daily_reports.create_index([("updated_at", -1), ("_id", -1)])
-    db.daily_reports.create_index("date")
-    db.daily_notes.create_index("key")
+    # Preserve equivalent pre-existing indexes (including unique indexes).
+    for collection, field in [(db.daily_reports, "date"), (db.daily_notes, "key")]:
+        if not any(list(idx["key"].items()) == [(field, 1)] for idx in collection.list_indexes()):
+            collection.create_index(field)
 
     # users索引
     db.users.create_index("email", unique=True)

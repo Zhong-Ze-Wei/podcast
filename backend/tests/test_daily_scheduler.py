@@ -137,3 +137,36 @@ def test_start_only_once_per_flask_app(monkeypatch):
     monkeypatch.setattr(daily.threading, "Thread", factory)
     assert daily.start_daily_report_scheduler(app) is daily.start_daily_report_scheduler(app)
     factory.return_value.start.assert_called_once()
+
+
+def test_valid_empty_cards_do_not_trip_circuit_breaker(monkeypatch):
+    db = setup_db()
+    last = dict(db.episodes._data[-1])
+    last.pop("_id")
+    last.update(guid="rss:other", published=datetime(2026, 11, 5, 1))
+    db.episodes.insert_one(last)
+    empty = {"findings": [], "opinions": [], "signals": []}
+    valid = {"findings": [{"claim": "news"}], "opinions": None, "signals": []}
+    cards = Mock(side_effect=[empty, empty, empty, valid])
+    monkeypatch.setattr(daily.DailyReportService, "_chat_json", cards)
+    editor = Mock(return_value={"items": [{"title": "news"}]})
+    monkeypatch.setattr(daily.DailyReportService, "_synthesize", editor)
+    for i in range(2):
+        result = daily.DailyReportService(db).build(DAY)
+        assert result["editions"]["beta1"]["status"] == "ready"
+        assert len(editor.call_args.args[1]) == 1
+    assert cards.call_count == 4
+
+
+def test_stale_lease_cannot_publish_or_release_its_replacement(monkeypatch):
+    db = setup_db()
+    service = daily.DailyReportService(db)
+    previous = daily._publication_slot(db, DAY)
+    old = previous.__enter__()
+    db.daily_report_runs.update_one(old, {"$set": {"lease_until": datetime(2001, 1, 1)}})
+    with daily._publication_slot(db, DAY) as current:
+        with pytest.raises(daily.ReportBusy):
+            service._publish({"date": DAY}, old)
+        previous.__exit__(None, None, None)
+        assert db.daily_report_runs.find_one(current)
+        assert db.daily_reports.count_documents({}) == 0

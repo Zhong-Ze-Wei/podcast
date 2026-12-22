@@ -61,11 +61,18 @@ def _usable_notes(notes):
         return False
     found = False
     for key, field in (("findings", "claim"), ("opinions", "stance"), ("signals", "thread")):
-        rows = notes.get(key, [])
+        rows = notes.get(key)
+        if rows is None:
+            continue
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             return False
         found |= any(isinstance(row.get(field), str) and bool(row[field].strip()) for row in rows)
     return found
+
+
+def _empty_notes(notes):
+    # Three empty arrays are a valid editorial decision, unlike a failed request.
+    return isinstance(notes, dict) and all(notes.get(k) == [] for k in ("findings", "opinions", "signals"))
 
 
 class ReportBusy(Exception):
@@ -172,7 +179,7 @@ class DailyReportService:
         """逐集资料卡片：三类信息 + 原文证据；按内容哈希缓存。"""
         cache_key = hashlib.sha256(f"{material['episode_id']}:{material['text_hash']}".encode()).hexdigest()[:24]
         cached = self.db.daily_notes.find_one({"key": cache_key})
-        if cached and _usable_notes(cached.get("notes")):
+        if cached and (_usable_notes(cached.get("notes")) or _empty_notes(cached.get("notes"))):
             return cached["notes"]
         prompt = (
             "你在为中文播客日报做资料卡片。只依据下面这一期节目的材料，提取三类信息：\n"
@@ -189,9 +196,9 @@ class DailyReportService:
             notes = self._chat_json(prompt)
         except Exception as error:
             logger.warning("日报资料卡片失败 (%s)", type(error).__name__)
-            return {}
-        if not _usable_notes(notes):
-            return {}
+            return None
+        if not _usable_notes(notes) and not _empty_notes(notes):
+            return None
         self.db.daily_notes.update_one(
             {"key": cache_key},
             {"$set": {"key": cache_key, "episode_id": material["episode_id"], "notes": notes,
@@ -404,18 +411,19 @@ class DailyReportService:
         failures = 0
         for material in materials:
             notes = self._episode_notes(material)
-            if notes:
-                notes_by_episode[material["episode_id"]] = notes
-                failures = 0
-            else:
+            if notes is None:
                 failures += 1
                 if failures >= 3:
                     break  # Stop spending the whole batch during an upstream outage.
+                continue
+            failures = 0
+            if _usable_notes(notes):
+                notes_by_episode[material["episode_id"]] = notes
 
         recent_signatures = self._recent_signatures()
         for key, meta in EDITIONS.items():
             try:
-                if not notes_by_episode or failures >= 3:
+                if not notes_by_episode:
                     raise ValueError("资料卡片暂不可用")
                 prepared = [item for item in materials if item["episode_id"] in notes_by_episode]
                 data = self._quality_filter(key, self._synthesize(key, prepared, notes_by_episode), recent_signatures)
