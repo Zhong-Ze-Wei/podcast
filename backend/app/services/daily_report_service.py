@@ -310,6 +310,24 @@ class DailyReportService:
         }
         return data
 
+    def _degraded(self, edition, materials):
+        """AI 编辑失败时的降级条目：保留原节目标题与摘要，避免异常路径崩掉。"""
+        sources = self._source_map(materials)
+        items = []
+        for item in materials[:6]:
+            excerpt = _plain(item.get("summary") or item.get("body") or "", limit=180)
+            items.append({
+                "title": item.get("title", ""),
+                "finding": excerpt or "请打开原节目查看详情。",
+                "why_it_matters": "",
+                "evidence": "",
+                "episode_id": item["episode_id"],
+                "source": sources.get(item["episode_id"], {}),
+                "confidence": "low",
+                "evidence_verified": False,
+            })
+        return {"items": items}
+
     def build(self, date_str=None):
         target, materials = self.collect(date_str)
         report = {
@@ -415,17 +433,72 @@ class DailyReportService:
         return report
 
 
-def generate_previous_day(db, now=None):
-    """00:00 之后补生成"昨天"的日报；已生成过则返回 None。抽成纯函数方便测试。"""
+MAX_AUTO_DAILY_ATTEMPTS = 4
+AUTO_DAILY_RETRY_COOLDOWN_MINUTES = 60
+
+
+def _is_published_report(report):
+    edition = ((report or {}).get("editions") or {}).get("beta1") or {}
+    return edition.get("status") == "ready" and bool(edition.get("items"))
+
+
+def should_run_daily_report(now=None):
+    """香港时间 00:05 之后全天允许补生成昨天日报（已发布即幂等跳过）。"""
+    local = (now or datetime.now(HONG_KONG)).astimezone(HONG_KONG)
+    return not (local.hour == 0 and local.minute < 5)
+
+
+def generate_previous_day(
+    db,
+    now=None,
+    *,
+    retry_cooldown_minutes=AUTO_DAILY_RETRY_COOLDOWN_MINUTES,
+    max_attempts=MAX_AUTO_DAILY_ATTEMPTS,
+):
+    """00:05 之后补生成"昨天"的日报；已发布则跳过，无材料不落空档，失败按冷却重试。"""
     now = now or datetime.now(HONG_KONG)
-    yesterday = (now.date() - timedelta(days=1)).isoformat()
-    if db.daily_reports.find_one({"date": yesterday}):
+    local_now = now.astimezone(HONG_KONG)
+    utc_now = local_now.astimezone(timezone.utc).replace(tzinfo=None)
+    yesterday = (local_now.date() - timedelta(days=1)).isoformat()
+
+    existing = db.daily_reports.find_one({"date": yesterday})
+    if _is_published_report(existing):
         return None
-    return DailyReportService(db).get(yesterday, force=False)
+
+    if existing:
+        edition = (existing.get("editions") or {}).get("beta1") or {}
+        if edition.get("status") == "degraded":
+            attempts = int(existing.get("auto_attempts") or 1)
+            if attempts >= max_attempts:
+                return None
+            updated_at = existing.get("updated_at")
+            if isinstance(updated_at, datetime):
+                updated_utc = (
+                    updated_at.astimezone(timezone.utc).replace(tzinfo=None)
+                    if updated_at.tzinfo is not None
+                    else updated_at
+                )
+                if utc_now - updated_utc < timedelta(minutes=retry_cooldown_minutes):
+                    return None
+
+    service = DailyReportService(db)
+    _, materials = service.collect(yesterday)
+    if not materials:
+        return None
+
+    report = service.get(yesterday, force=True)
+    if not _is_published_report(report):
+        prev_attempts = int((existing or {}).get("auto_attempts") or 0)
+        db.daily_reports.update_one(
+            {"date": yesterday},
+            {"$set": {"auto_attempts": prev_attempts + 1, "updated_at": utc_now}},
+        )
+        report["auto_attempts"] = prev_attempts + 1
+    return report
 
 
 def start_daily_report_scheduler(app):
-    """每天香港时间 00:00 之后生成"昨天"的日报（幂等，已生成则跳过）。"""
+    """每天香港时间 00:05 之后自动补生成"昨天"的日报（幂等，已发布则跳过）。"""
     import threading
     import time as _time
 
@@ -433,9 +506,9 @@ def start_daily_report_scheduler(app):
         while True:
             try:
                 now = datetime.now(HONG_KONG)
-                if now.hour == 0 and 5 <= now.minute <= 40:
+                if should_run_daily_report(now):
                     with app.app_context():
-                        generate_previous_day(app.db)
+                        generate_previous_day(app.db, now)
             except Exception:
                 logger.exception("日报自动生成失败")
             _time.sleep(300)
