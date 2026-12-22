@@ -79,3 +79,14 @@ def test_sweep_uses_configured_batch_size(monkeypatch):
     queue = _queue(db)
     FeedAutoRefresher(db)._maybe_sweep_transcripts(interval_minutes=60, limit=2)
     assert queue.snapshot()["queued_count"] == 2
+
+
+def test_sweep_never_queries_unbounded_batch_when_new_items_fill_limit(monkeypatch):
+    _probe_has_tracks(monkeypatch)
+    db = MockDB()
+    queue = _queue(db)
+    for i in range(6):
+        _episode(db, guid=f"youtube:{i}")
+        db.episodes._data[-1]["published"] = datetime(2026, 10, 1 + i)
+    assert FeedAutoRefresher(db)._maybe_sweep_transcripts(limit=2) == 2
+    assert {row["guid"] for row in queue.snapshot()["pending"]} == {"youtube:4", "youtube:5"}

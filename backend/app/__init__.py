@@ -88,7 +88,7 @@ def create_app():
 
     start_auto_reporter(app)
 
-    # 日报：每天 00:00（香港时间）后自动生成前一天的三个版本
+    # 日报：香港时间 00:05 起优先生成昨天的发现日报，补查最近三个自然日
     from .services.daily_report_service import start_daily_report_scheduler
 
     start_daily_report_scheduler(app)
@@ -119,6 +119,8 @@ def ensure_indexes(db):
     db.feeds.create_index([("updated_at", -1), ("_id", -1)])
     db.transcripts.create_index([("updated_at", -1), ("_id", -1)])
     db.daily_reports.create_index([("updated_at", -1), ("_id", -1)])
+    db.daily_reports.create_index("date")
+    db.daily_notes.create_index("key")
 
     # users索引
     db.users.create_index("email", unique=True)

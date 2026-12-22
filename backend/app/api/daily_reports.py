@@ -6,7 +6,8 @@ from flask import Blueprint, Response, current_app, request
 
 from .decorators import current_owner_id, require_auth, require_role
 from .utils import success_response, error_response
-from ..services.daily_report_service import DailyReportService
+from ..services.ai_control import AI_DISABLED_MESSAGE, is_ai_analysis_enabled
+from ..services.daily_report_service import DailyReportService, ReportBusy
 from ..services.transcript_search_service import TranscriptSearchService
 from ..services.transcript_chunk_service import TranscriptChunkService
 
@@ -85,7 +86,12 @@ def generate_daily_report():
             raise ValueError
     except (TypeError, ValueError):
         return error_response("请选择已结束的日期（YYYY-MM-DD）", "INVALID_DATE", 400)
-    return success_response(DailyReportService(_db()).get(target, force=True))
+    if not is_ai_analysis_enabled():
+        return error_response(AI_DISABLED_MESSAGE, "AI_ANALYSIS_DISABLED", 423)
+    try:
+        return success_response(DailyReportService(_db()).get(target, force=True))
+    except ReportBusy:
+        return error_response("这期日报正在编辑，请稍后查看。", "DAILY_REPORT_BUSY", 409)
 
 
 @daily_reports_bp.route("/search/transcripts", methods=["GET"])

@@ -165,3 +165,34 @@ def test_failed_refresh_records_attempt_and_continues_with_other_feeds(monkeypat
     # 失败源按同一间隔重试：同一天内失败后不再立刻重打
     assert calls == ["channel-1"]
     assert db.feeds.find_one({"_id": rss["_id"]})["last_checked"] == NOW
+
+
+def test_overdue_queues_oldest_first_including_exact_boundary(monkeypatch):
+    from app.services.refresh_settings import defaults
+
+    db = make_db(monkeypatch)
+    due = add_feed(db, hours_ago=12)
+    old = add_feed(db, hours_ago=48)
+    newer = add_feed(db, hours_ago=15)
+    waiting = add_feed(db)
+    waiting["last_checked"] = None
+    assert [item["_id"] for item in FeedAutoRefresher(db)._due_feeds(defaults())] == [
+        row["_id"] for row in (waiting, old, newer, due)
+    ]
+
+
+def test_temporary_settings_error_does_not_end_refresh_loop(monkeypatch):
+    from unittest.mock import Mock
+    from app.services.refresh_settings import defaults
+
+    db = make_db(monkeypatch)
+    refresher = FeedAutoRefresher(db)
+    refresher._running = True
+    monkeypatch.setattr(refresher, "_settings", Mock(side_effect=[RuntimeError("offline"), defaults()]))
+    waits = []
+    monkeypatch.setattr("app.services.auto_refresher.time.sleep", waits.append)
+    monkeypatch.setattr(refresher, "_check_and_refresh_feeds", lambda settings: setattr(refresher, "_running", False))
+    monkeypatch.setattr(refresher, "_maybe_sweep_transcripts", lambda settings: None)
+    monkeypatch.setattr(refresher, "_maybe_purge_trash", lambda: None)
+    refresher._run_loop()
+    assert waits == [30, 60, 15 * 60]

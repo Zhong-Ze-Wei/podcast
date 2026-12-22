@@ -22,6 +22,7 @@ class RecordingDB:
         self.episodes = RecordingCollection()
         self.transcripts = RecordingCollection()
         self.daily_reports = RecordingCollection()
+        self.daily_notes = RecordingCollection()
         self.summaries = RecordingCollection()
         self.prompt_templates = RecordingCollection()
         self.tasks = RecordingCollection()
@@ -42,3 +43,10 @@ def test_tasks_completed_at_ttl_index_is_created():
         args == ("completed_at",) and kwargs.get("expireAfterSeconds") == 7 * 24 * 60 * 60
         for args, kwargs in db.tasks.indexes
     )
+
+
+def test_daily_lookups_are_indexed():
+    db = RecordingDB()
+    ensure_indexes(db)
+    assert (("date",), {}) in db.daily_reports.indexes
+    assert (("key",), {}) in db.daily_notes.indexes

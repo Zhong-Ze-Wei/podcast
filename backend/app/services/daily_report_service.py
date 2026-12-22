@@ -1,20 +1,19 @@
 # -*- coding: utf-8 -*-
-"""日报：三个独立、严肃的编辑任务（不是同一份数据的三种排版）。
-
-共同目标：用中文回顾「前一天发现了什么」。默认生成日期 = 昨天（香港时间）。
-三个版本是三条独立流水线，各有自己的取材标准、提示词、结构化输出与引用：
-
-- 日报beta1（发现日报）：昨天值得记住的新事实/数据/产品/研究结论；
-
-流水线：逐集资料卡片（findings/opinions/signals，带原文引述）→ 每版独立综合。
-结果按日期缓存到 `daily_reports`；中途产物缓存在 `daily_notes`。
-"""
+"""按香港自然日编辑发现日报。共享订阅库，个人阅读进度独立。"""
 import hashlib
 import json
 import logging
 import re
-from difflib import SequenceMatcher
+import threading
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta, timezone
+from difflib import SequenceMatcher
+from uuid import uuid4
+
+from flask import has_app_context
+from pymongo.errors import DuplicateKeyError
+
+from .ai_control import is_ai_analysis_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +51,46 @@ def _as_hk(value):
 
 def default_report_date(now=None):
     """日报默认看"前一天"（香港时间）。"""
-    now = now or datetime.now(HONG_KONG)
+    now = _as_hk(now or datetime.now(HONG_KONG))
     return (now.date() - timedelta(days=1)).isoformat()
+
+
+def _usable_notes(notes):
+    """An upstream error, empty response or malformed cache entry must be retried."""
+    if not isinstance(notes, dict):
+        return False
+    found = False
+    for key, field in (("findings", "claim"), ("opinions", "stance"), ("signals", "thread")):
+        rows = notes.get(key, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return False
+        found |= any(isinstance(row.get(field), str) and bool(row[field].strip()) for row in rows)
+    return found
+
+
+class ReportBusy(Exception):
+    """A manual generation or an automatic run already owns this date."""
+
+
+@contextmanager
+def _publication_slot(db, target):
+    # The existing _id index arbitrates competing upserts, including across restarts.
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    token = uuid4().hex
+    slots = db.daily_report_runs
+    try:
+        slots.update_one(
+            {"_id": target, "$or": [{"lease_until": {"$exists": False}}, {"lease_until": {"$lte": now}}]},
+            {"$set": {"lease_until": now + timedelta(hours=2), "owner": token}},
+            upsert=True,
+        )
+    except DuplicateKeyError as error:
+        raise ReportBusy from error
+    key = {"_id": target, "owner": token}
+    try:
+        yield key
+    finally:
+        slots.update_one(key, {"$unset": {"lease_until": "", "owner": ""}})
 
 
 class DailyReportService:
@@ -103,7 +140,13 @@ class DailyReportService:
         day_start = datetime.combine(datetime.fromisoformat(target).date(), time.min, tzinfo=HONG_KONG)
         day_end = day_start + timedelta(days=1)
         materials = []
-        for episode in self.db.episodes.find({"feed_id": {"$in": list(feeds)}}):
+        # Mongo stores BSON dates as UTC. Also accept older ISO strings.
+        query = {"feed_id": {"$in": list(feeds)}, "$or": [
+            {"published": {"$gte": day_start.astimezone(timezone.utc).replace(tzinfo=None),
+                           "$lt": day_end.astimezone(timezone.utc).replace(tzinfo=None)}},
+            {"published": {"$type": "string"}},
+        ]}
+        for episode in self.db.episodes.find(query):
             local = _as_hk(episode.get("published"))
             if local is None or not (day_start <= local < day_end):
                 continue
@@ -129,8 +172,8 @@ class DailyReportService:
         """逐集资料卡片：三类信息 + 原文证据；按内容哈希缓存。"""
         cache_key = hashlib.sha256(f"{material['episode_id']}:{material['text_hash']}".encode()).hexdigest()[:24]
         cached = self.db.daily_notes.find_one({"key": cache_key})
-        if cached:
-            return cached.get("notes") or {}
+        if cached and _usable_notes(cached.get("notes")):
+            return cached["notes"]
         prompt = (
             "你在为中文播客日报做资料卡片。只依据下面这一期节目的材料，提取三类信息：\n"
             "1) findings：明确的新事实、数据、产品发布、研究结论（claim 一句话结论；evidence 必须是材料中连续原文；why 为什么重要）\n"
@@ -145,8 +188,10 @@ class DailyReportService:
         try:
             notes = self._chat_json(prompt)
         except Exception as error:
-            logger.warning("日报资料卡片失败 %s: %s", material["title"][:30], error)
-            notes = {}
+            logger.warning("日报资料卡片失败 (%s)", type(error).__name__)
+            return {}
+        if not _usable_notes(notes):
+            return {}
         self.db.daily_notes.update_one(
             {"key": cache_key},
             {"$set": {"key": cache_key, "episode_id": material["episode_id"], "notes": notes,
@@ -230,6 +275,8 @@ class DailyReportService:
         """发现日报的引文最容易被模型改写：让模型回到原文逐字摘一句，再校验。"""
         entries = []
         for index, item in enumerate(data.get("items") or []):
+            if item.get("evidence_verified"):
+                continue
             entries.append({
                 "index": str(index),
                 "claim": f"{item.get('finding', '')} {item.get('why_it_matters', '')}".strip(),
@@ -261,11 +308,14 @@ class DailyReportService:
             result = self._chat_json(prompt)
         except Exception:
             return
-        lookup = {str(item.get("index")): (item.get("evidence") or "") for item in (result.get("evidences") or [])}
+        if not isinstance(result, dict) or not isinstance(result.get("evidences"), list):
+            return
+        lookup = {str(row.get("index")): row["evidence"] for row in result["evidences"]
+                  if isinstance(row, dict) and isinstance(row.get("evidence"), str)}
         for index, item in enumerate(data.get("items") or []):
             candidate = lookup.get(str(index))
             episode_id = str(item.get("episode_id") or "")
-            if candidate and evidence_ok(candidate, episode_id):
+            if not item.get("evidence_verified") and candidate and evidence_ok(candidate, episode_id):
                 item["evidence"] = candidate
                 item["evidence_verified"] = True
                 item["evidence_repaired"] = True
@@ -328,8 +378,11 @@ class DailyReportService:
             })
         return {"items": items}
 
-    def build(self, date_str=None):
-        target, materials = self.collect(date_str)
+    def build(self, date_str=None, *, materials=None):
+        if materials is None:
+            target, materials = self.collect(date_str)
+        else:
+            target = date_str
         report = {
             "date": target,
             "schema": 2,
@@ -348,15 +401,24 @@ class DailyReportService:
             return report
 
         notes_by_episode = {}
+        failures = 0
         for material in materials:
             notes = self._episode_notes(material)
             if notes:
                 notes_by_episode[material["episode_id"]] = notes
+                failures = 0
+            else:
+                failures += 1
+                if failures >= 3:
+                    break  # Stop spending the whole batch during an upstream outage.
 
         recent_signatures = self._recent_signatures()
         for key, meta in EDITIONS.items():
             try:
-                data = self._quality_filter(key, self._synthesize(key, materials, notes_by_episode), recent_signatures)
+                if not notes_by_episode or failures >= 3:
+                    raise ValueError("资料卡片暂不可用")
+                prepared = [item for item in materials if item["episode_id"] in notes_by_episode]
+                data = self._quality_filter(key, self._synthesize(key, prepared, notes_by_episode), recent_signatures)
                 report["editions"][key] = {
                     "key": key, **meta, "status": "ready" if data.get("items") else "empty",
                     "headline": data.get("headline", ""),
@@ -365,7 +427,7 @@ class DailyReportService:
                     "quality": data.get("quality"),
                 }
             except Exception as error:
-                logger.exception("日报 %s 生成失败: %s", key, error)
+                logger.warning("日报 %s 生成失败 (%s)", key, type(error).__name__)
                 report["editions"][key] = {
                     "key": key, **meta, "status": "degraded",
                     "headline": "本期未能完成 AI 编辑",
@@ -417,16 +479,20 @@ class DailyReportService:
                 cached["_id"] = str(cached["_id"])
                 cached["cached"] = True
                 return cached
-        report = self.build(target)
-        # An upstream failure should never replace a readable edition.
-        if report["editions"]["beta1"]["status"] != "ready":
-            previous = self.read(target)
-            if (previous.get("editions") or {}).get("beta1", {}).get("status") == "ready":
-                report["preserved_previous"] = True
-                return report
+        with _publication_slot(self.db, target) as slot:
+            report = self.build(target)
+            return self._publish(report, slot)
+
+    def _publish(self, report, slot):
+        """Only the current lease holder can write. Never downgrade a published issue."""
+        if not self.db.daily_report_runs.find_one(slot):
+            raise ReportBusy
+        if not _is_published_report(report) and _is_published_report(self.read(report["date"])):
+            report["preserved_previous"] = True
+            return report
         self.db.daily_reports.update_one(
             {"date": report["date"]},
-            {"$set": {**report, "updated_at": datetime.utcnow()}},
+            {"$set": {**report, "updated_at": datetime.now(timezone.utc).replace(tzinfo=None)}},
             upsert=True,
         )
         report["cached"] = False
@@ -435,82 +501,116 @@ class DailyReportService:
 
 MAX_AUTO_DAILY_ATTEMPTS = 4
 AUTO_DAILY_RETRY_COOLDOWN_MINUTES = 60
+BACKFILL_DAYS = 3
 
 
 def _is_published_report(report):
     edition = ((report or {}).get("editions") or {}).get("beta1") or {}
-    return edition.get("status") == "ready" and bool(edition.get("items"))
+    return (report or {}).get("schema", 2) == 2 and edition.get("status") == "ready" and bool(edition.get("items"))
 
 
 def should_run_daily_report(now=None):
-    """香港时间 00:05 之后全天允许补生成昨天日报（已发布即幂等跳过）。"""
-    local = (now or datetime.now(HONG_KONG)).astimezone(HONG_KONG)
-    return not (local.hour == 0 and local.minute < 5)
+    local = _as_hk(now or datetime.now(HONG_KONG))
+    return local.time() >= time(0, 5)
 
 
-def generate_previous_day(
-    db,
-    now=None,
-    *,
-    retry_cooldown_minutes=AUTO_DAILY_RETRY_COOLDOWN_MINUTES,
-    max_attempts=MAX_AUTO_DAILY_ATTEMPTS,
-):
-    """00:05 之后补生成"昨天"的日报；已发布则跳过，无材料不落空档，失败按冷却重试。"""
-    now = now or datetime.now(HONG_KONG)
-    local_now = now.astimezone(HONG_KONG)
-    utc_now = local_now.astimezone(timezone.utc).replace(tzinfo=None)
-    yesterday = (local_now.date() - timedelta(days=1)).isoformat()
-
-    existing = db.daily_reports.find_one({"date": yesterday})
+def _eligible(existing, state, local, limit, cooldown):
     if _is_published_report(existing):
-        return None
+        # A manually edited issue is final. Check an early automatic issue once
+        # after the default twelve-hour feed cycle for late arrivals.
+        return bool(
+            state.get("fingerprint") and not state.get("rechecked")
+            and state.get("published_at") == existing.get("generated_at")
+            and (existing["date"] < default_report_date(local) or local.hour >= 13)
+            and state.get("attempts", 0) < limit
+        )
+    attempts = state.get("attempts", existing.get("auto_attempts", 0))
+    last = state.get("attempted_at") or (existing.get("updated_at") if attempts else None)
+    return attempts < limit and (not last or local - _as_hk(last) >= timedelta(minutes=cooldown))
 
-    if existing:
-        edition = (existing.get("editions") or {}).get("beta1") or {}
-        if edition.get("status") == "degraded":
-            attempts = int(existing.get("auto_attempts") or 1)
-            if attempts >= max_attempts:
-                return None
-            updated_at = existing.get("updated_at")
-            if isinstance(updated_at, datetime):
-                updated_utc = (
-                    updated_at.astimezone(timezone.utc).replace(tzinfo=None)
-                    if updated_at.tzinfo is not None
-                    else updated_at
-                )
-                if utc_now - updated_utc < timedelta(minutes=retry_cooldown_minutes):
-                    return None
+
+def _generate_day(db, day, local, limit, cooldown):
+    def current():
+        return db.daily_reports.find_one({"date": day}) or {}, db.daily_report_runs.find_one({"_id": day}) or {}
+
+    existing, state = current()
+    if not _eligible(existing, state, local, limit, cooldown):
+        return None
 
     service = DailyReportService(db)
-    _, materials = service.collect(yesterday)
+    _, materials = service.collect(day)
     if not materials:
         return None
+    fingerprint = hashlib.sha256(json.dumps(sorted(
+        (row["episode_id"], row["text_hash"], row["has_transcript"]) for row in materials
+    )).encode()).hexdigest()
 
-    report = service.get(yesterday, force=True)
-    if not _is_published_report(report):
-        prev_attempts = int((existing or {}).get("auto_attempts") or 0)
-        db.daily_reports.update_one(
-            {"date": yesterday},
-            {"$set": {"auto_attempts": prev_attempts + 1, "updated_at": utc_now}},
-        )
-        report["auto_attempts"] = prev_attempts + 1
-    return report
+    with _publication_slot(db, day) as slot:
+        existing, state = current()
+        if not _eligible(existing, state, local, limit, cooldown):
+            return None
+        supplement = _is_published_report(existing)
+        if supplement:
+            if state["fingerprint"] == fingerprint or len(materials) < existing.get("episode_count", 0):
+                db.daily_report_runs.update_one(slot, {"$set": {"rechecked": True}})
+                return None
+        attempt = state.get("attempts", existing.get("auto_attempts", 0)) + 1
+        # Reserve the attempt before upstream calls so crashes also respect the budget.
+        db.daily_report_runs.update_one(slot, {"$set": {
+            "attempts": attempt, "attempted_at": local.astimezone(timezone.utc).replace(tzinfo=None),
+            "rechecked": supplement or day < default_report_date(local) or local.hour >= 13,
+        }})
+        report = service.build(day, materials=materials)
+        report["auto_attempts"] = attempt
+        service._publish(report, slot)
+        if _is_published_report(report):
+            db.daily_report_runs.update_one(slot, {"$set": {
+                "fingerprint": fingerprint, "published_at": report["generated_at"],
+            }})
+        return report
+
+
+def generate_previous_day(db, now=None, *, retry_cooldown_minutes=AUTO_DAILY_RETRY_COOLDOWN_MINUTES,
+                          max_attempts=MAX_AUTO_DAILY_ATTEMPTS, lookback_days=1):
+    """At most one issue per tick, prioritizing yesterday, with bounded catch-up."""
+    local = _as_hk(now or datetime.now(HONG_KONG))
+    if not should_run_daily_report(local) or (has_app_context() and not is_ai_analysis_enabled()):
+        return None
+    for age in range(1, min(lookback_days, BACKFILL_DAYS) + 1):
+        day = (local.date() - timedelta(days=age)).isoformat()
+        try:
+            report = _generate_day(db, day, local, max_attempts, retry_cooldown_minutes)
+        except ReportBusy:
+            return None
+        if report is not None:
+            return report
+    return None
+
+
+_scheduler_lock = threading.Lock()
 
 
 def start_daily_report_scheduler(app):
-    """每天香港时间 00:05 之后自动补生成"昨天"的日报（幂等，已发布则跳过）。"""
-    import threading
-    import time as _time
-
+    """One background thread per app. Restarts are covered by the persisted lease."""
     def run():
+        import time as timer
+
+        timer.sleep(30)
         while True:
             try:
-                now = datetime.now(HONG_KONG)
-                if should_run_daily_report(now):
-                    with app.app_context():
-                        generate_previous_day(app.db, now)
-            except Exception:
-                logger.exception("日报自动生成失败")
-            _time.sleep(300)
+                with app.app_context():
+                    report = generate_previous_day(app.db, lookback_days=BACKFILL_DAYS)
+                    if report:
+                        logger.info("日报 %s %s，自动尝试 %d", report["date"],
+                                    report["editions"]["beta1"]["status"], report["auto_attempts"])
+            except Exception as error:
+                logger.warning("日报自动生成失败 (%s)", type(error).__name__)
+            timer.sleep(300)
 
-    threading.Thread(target=run, name="daily-report-scheduler", daemon=True).start()
+    with _scheduler_lock:
+        worker = app.extensions.get("daily-report-scheduler")
+        if not worker or not worker.is_alive():
+            worker = threading.Thread(target=run, name="daily-report-scheduler", daemon=True)
+            app.extensions["daily-report-scheduler"] = worker
+            worker.start()
+        return worker

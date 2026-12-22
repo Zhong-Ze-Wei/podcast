@@ -85,7 +85,10 @@ class MockCollection:
                         self._data[i][field] = value
                 return UpdateResult({"n": 1, "nModified": 1}, True)
         if kwargs.get("upsert"):
-            new_doc = dict(query)
+            if "_id" in query and isinstance(query["_id"], str) and self.find_one({"_id": query["_id"]}):
+                from pymongo.errors import DuplicateKeyError
+                raise DuplicateKeyError("duplicate _id")
+            new_doc = {key: value for key, value in query.items() if not key.startswith("$")}
             if "$set" in update:
                 new_doc.update(update["$set"])
             new_doc.update(update.get("$max", {}))
@@ -191,6 +194,10 @@ class MockCollection:
 
     def _match_operator(self, val, ops):
         from datetime import datetime
+        if ops.get("$type") == "string" and not isinstance(val, str):
+            return False
+        if isinstance(ops.get("$gte"), datetime) and not isinstance(val, datetime):
+            return False
         if "$regex" in ops:
             import re
             flags = re.IGNORECASE if "i" in ops.get("$options", "") else 0

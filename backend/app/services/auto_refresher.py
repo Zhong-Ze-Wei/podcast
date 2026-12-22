@@ -39,7 +39,6 @@ class FeedAutoRefresher:
         self._thread = None
         self._last_transcript_sweep = None
         self._last_trash_purge = None
-        self._last_daily_report = None
         # 每日完成统计：{YYYY-MM-DD: {"done": n, "failed": n, "feeds": n}}
         self._daily = {"date": None, "done": 0, "failed": 0, "feeds": 0, "last_feed": ""}
 
@@ -73,7 +72,13 @@ class FeedAutoRefresher:
         time.sleep(30)
 
         while self._running:
-            settings = self._settings()
+            try:
+                settings = self._settings()
+            except Exception as error:
+                # A transient database outage must not kill the background thread.
+                logger.warning("订阅更新设置读取失败 (%s)，一分钟后重试", type(error).__name__)
+                time.sleep(60)
+                continue
             try:
                 if settings["enabled"]:
                     self._check_and_refresh_feeds(settings)
@@ -115,9 +120,7 @@ class FeedAutoRefresher:
 
     # ---- 订阅刷新 ----
     def _due_feeds(self, settings, now=None):
-        """按统一间隔挑出到期源，随机打散避免每次都是同样顺序。"""
-        import random
-
+        """优先处理从未检查及等待最久的订阅，避免小批次随机遗漏。"""
         from app.models.feed import Feed
 
         now = now or datetime.utcnow()
@@ -129,13 +132,13 @@ class FeedAutoRefresher:
                     "status": {"$in": [Feed.STATUS_ACTIVE, Feed.STATUS_ERROR]},
                     "type": {"$ne": Feed.TYPE_BILIBILI},
                     "$or": [
-                        {"last_checked": {"$lt": stale_time}},
+                        {"last_checked": {"$lte": stale_time}},
                         {"last_checked": None},
                     ],
                 }
             )
         )
-        random.shuffle(feeds)
+        feeds.sort(key=lambda feed: feed.get("last_checked") or datetime.min)
         return feeds
 
     def _check_and_refresh_feeds(self, settings=None):
@@ -189,7 +192,7 @@ class FeedAutoRefresher:
     # ---- 每日完成统计 ----
     def _record(self, feed, ok):
         """累计当天的自动更新结果，供任务面板展示“已完成 x/y 更新”。"""
-        today = datetime.utcnow().date().isoformat()
+        today = (datetime.utcnow() + timedelta(hours=8)).date().isoformat()
         if self._daily["date"] != today:
             self._daily = {"date": today, "done": 0, "failed": 0, "feeds": 0, "last_feed": ""}
         self._daily["feeds"] += 1
@@ -201,7 +204,7 @@ class FeedAutoRefresher:
 
     def daily_summary(self, settings=None):
         """当天已完成的自动更新；跨天时清零。"""
-        today = datetime.utcnow().date().isoformat()
+        today = (datetime.utcnow() + timedelta(hours=8)).date().isoformat()
         if self._daily["date"] != today:
             return {"date": today, "done": 0, "failed": 0, "feeds": 0, "last_feed": ""}
         return dict(self._daily)
@@ -257,15 +260,19 @@ class FeedAutoRefresher:
         # 所以探测只是让"确认有字幕"的期优先，其余照样排队，由抓取阶段定论
         unprobed = list(self.db.episodes.find(
             {**query, "caption_tracks_state": {"$exists": False}}, projection
-        ).sort("published", 1).limit(limit))
+        ).sort("published", -1).limit(limit))
         confirmed = []
         for episode in unprobed:
             if queue.probe_captions(episode) == "has":
                 confirmed.append(episode)
 
-        stuck = confirmed + list(self.db.episodes.find(
-            {**query, "caption_tracks_state": {"$in": ["has", "unknown"]}}, projection
-        ).sort("published", 1).limit(max(0, limit - len(confirmed))))
+        # Mongo limit(0) means unlimited. Avoid re-selecting episodes just probed.
+        stuck = list(confirmed)
+        if len(confirmed) < limit:
+            stuck.extend(self.db.episodes.find(
+                {**query, "_id": {"$nin": [row["_id"] for row in confirmed]},
+                 "caption_tracks_state": {"$in": ["has", "unknown"]}}, projection
+            ).sort("published", -1).limit(limit - len(confirmed)))
         if not stuck:
             return 0
         queue.enqueue(stuck, priority=PRIORITY_HISTORY)
