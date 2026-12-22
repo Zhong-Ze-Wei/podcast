@@ -713,6 +713,33 @@ def _column_count(style, theme_css):
     return int(re.search(r"--briefing-column-count:\s*([12])\s*;", block).group(1))
 
 
+def _fit_print_columns(browser, report, columns, total, base_url, style, theme_css):
+    """Reflow whole cards if final footer or font wrapping differs from the estimate."""
+    # Each unsuccessful pass drops at least one card. Never clip a quote, hide an
+    # overflow, or leave a detached original or source reference in the index.
+    while True:
+        selected = sum(not card.get("original_quote") for page in columns for col in page for card in col)
+        html = _document(report, columns, selected, total - selected, base_url, style=style, theme_css=theme_css)
+        browser.set_html(html)
+        pages = browser.measure()["pages"]
+        crowded = next((i for i, page in enumerate(pages)
+                        if page["overflow"] or max(page["columns"]) > page["available"] + 1), None)
+        if crowded is None:
+            return html
+        heights = pages[crowded]["columns"]
+        populated = [i for i, column in enumerate(columns[crowded]) if column]
+        if not populated:
+            raise RuntimeError("报告内容超出纸面，请减少单块内容后再导出。")
+        column = columns[crowded][max(populated, key=heights.__getitem__)]
+        removed = column.pop()
+        if not removed.get("original_quote"):
+            if selected == 1:
+                raise RuntimeError("报告内容超出纸面，请减少单块内容后再导出。")
+            for page in columns:
+                for col in page:
+                    col[:] = [c for c in col if c.get("original_item_id") != removed["id"]]
+
+
 @lru_cache(maxsize=24)
 def _prepare(serialized, pages, base_url, style="legacy", theme_css=""):
     report = json.loads(serialized)
@@ -760,12 +787,7 @@ def _prepare(serialized, pages, base_url, style="legacy", theme_css=""):
                     selected_ids.add(card["id"])
                     selected_sources = next_sources
                     break
-        selected = sum(not card.get("original_quote") for page in columns for column in page for card in column)
-        content = _document(report, columns, selected, len(all_cards) - selected, base_url, style=style, theme_css=theme_css)
-        browser.set_html(content)
-        final = browser.measure()
-        if any(page["overflow"] or max(page["columns"]) > page["available"] + 1 for page in final["pages"]):
-            raise RuntimeError("报告内容超出纸面，请减少单块内容后再导出。")
+        content = _fit_print_columns(browser, report, columns, len(all_cards), base_url, style, theme_css)
         pdf = browser.pdf()
         if len(re.findall(rb"/Type\s*/Page\b", pdf)) != pages:
             raise RuntimeError("实际 PDF 页数与预览不一致，报告未导出。")
