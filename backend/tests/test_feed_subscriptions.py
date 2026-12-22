@@ -56,8 +56,9 @@ def test_refresh_youtube_channel_feed_creates_transcribed_episodes(monkeypatch):
     monkeypatch.setattr(YouTubeService, "fetch_metadata",
                         classmethod(lambda cls, vid: ({"title": f"Title {vid}", "duration": 3600,
                                                        "uploader": "Dwarkesh", "thumbnail": ""}, None)))
+    monkeypatch.setattr(YouTubeService, "probe_captions", lambda vid, proxy=None: ({"available": False}, None))
     monkeypatch.setattr(YouTubeService, "fetch_transcript",
-                        classmethod(lambda cls, vid: (
+                        classmethod(lambda cls, vid, proxy=None: (
                             {"text": "hello", "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}],
                              "language": "en"}, None) if vid == "aaa11111111" else (None, "no transcript")))
 
@@ -222,8 +223,9 @@ def test_subtitle_error_is_humanized_on_episode(monkeypatch):
                         classmethod(lambda cls, cid: ([_yt_video("ccc33333333")], None)))
     monkeypatch.setattr(YouTubeService, "fetch_metadata",
                         classmethod(lambda cls, vid: ({"title": "T", "duration": 100, "uploader": "u", "thumbnail": ""}, None)))
+    monkeypatch.setattr(YouTubeService, "probe_captions", lambda vid, proxy=None: ({"available": False}, None))
     monkeypatch.setattr(YouTubeService, "fetch_transcript",
-                        classmethod(lambda cls, vid: (None, "No transcript available: Subtitles are disabled for this video")))
+                        classmethod(lambda cls, vid, proxy=None: (None, "No transcript available: Subtitles are disabled for this video")))
 
     with app.app_context():
         queue = _use_queue(app.db)

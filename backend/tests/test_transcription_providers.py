@@ -114,6 +114,7 @@ def test_official_provider_queues_transcribe_task(monkeypatch):
 
 
 def test_local_whisper_provider_requires_existing_local_audio(monkeypatch, tmp_path):
+    monkeypatch.setattr(transcripts, "_local_ai_available", lambda provider: True)
     app = make_app(MEDIA_ROOT=str(tmp_path))
     db = MockDB()
     episode_id = add_episode(db, local_path="audio/missing.mp3")
@@ -127,6 +128,7 @@ def test_local_whisper_provider_requires_existing_local_audio(monkeypatch, tmp_p
 
 
 def test_local_whisperx_provider_can_be_queued_when_local_audio_exists(monkeypatch, tmp_path):
+    monkeypatch.setattr(transcripts, "_local_ai_available", lambda provider: True)
     app = make_app(MEDIA_ROOT=str(tmp_path))
     db = MockDB()
     audio_file = tmp_path / "audio" / "episode.mp3"
@@ -152,6 +154,7 @@ def test_local_whisperx_provider_can_be_queued_when_local_audio_exists(monkeypat
 
 
 def test_create_transcript_accepts_language_hint(monkeypatch, tmp_path):
+    monkeypatch.setattr(transcripts, "_local_ai_available", lambda provider: True)
     app = make_app(MEDIA_ROOT=str(tmp_path))
     db = MockDB()
     audio_file = tmp_path / "audio" / "episode.mp3"

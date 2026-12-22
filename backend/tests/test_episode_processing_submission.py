@@ -241,7 +241,7 @@ def test_fast_worker_terminal_state_is_not_overwritten_after_submission(app, mon
 
 
 def test_legacy_video_submission_reuses_the_same_reserved_task(app, monkeypatch):
-    monkeypatch.setattr("app.services.whisperx_service.is_available", lambda: True)
+    monkeypatch.setattr("app.services.transcription_service.local_asr_available", lambda engines: True)
     item = add_episode(app, guid="youtube:video-1")
     queue = PendingQueue(app.db)
     monkeypatch.setattr("app.api.transcripts.task_queue", queue)

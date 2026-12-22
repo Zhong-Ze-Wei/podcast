@@ -38,8 +38,9 @@ def channel(monkeypatch, transcript_queue):
                "thumbnail": f"https://example.test/{i}.jpg"} for i in range(3)]
     monkeypatch.setattr(YouTubeService, "fetch_channel_videos", lambda cid: (list(videos), None))
     monkeypatch.setattr(YouTubeService, "fetch_metadata", lambda vid: ({"duration": 120}, None))
-    monkeypatch.setattr(YouTubeService, "fetch_transcript", lambda vid: (
+    monkeypatch.setattr(YouTubeService, "fetch_transcript", lambda vid, proxy=None: (
         {"text": f"Transcript {vid}", "segments": [], "language": "en"}, None))
+    monkeypatch.setattr(YouTubeService, "probe_captions", lambda vid, proxy=None: ({"available": False}, None))
     monkeypatch.setattr("app.services.feed_sync_service._persist_feed_icon", lambda *a, **k: None)
     monkeypatch.setattr("time.sleep", lambda seconds: None)
     return db, feed, videos
@@ -81,7 +82,7 @@ def test_repeated_discovery_does_not_duplicate_queue_entries(channel, transcript
 def test_metadata_failure_does_not_prevent_captions_and_caption_failure_keeps_video(channel, monkeypatch, transcript_queue):
     db, feed, _ = channel
     monkeypatch.setattr(YouTubeService, "fetch_metadata", lambda vid: (None, "metadata unavailable"))
-    monkeypatch.setattr(YouTubeService, "fetch_transcript", lambda vid: (
+    monkeypatch.setattr(YouTubeService, "fetch_transcript", lambda vid, proxy=None: (
         (None, "Subtitles disabled") if vid == "1" else ({"text": vid, "segments": []}, None)))
     FeedSyncService(db, RecordingQueue()).refresh(str(feed["_id"]))
     drain(transcript_queue)
@@ -93,22 +94,22 @@ def test_metadata_failure_does_not_prevent_captions_and_caption_failure_keeps_vi
 
 def test_refresh_retries_failed_captions_and_clears_error_without_refetching_saved_text(channel, monkeypatch, transcript_queue):
     db, feed, _ = channel
-    captions = Mock(side_effect=lambda vid: (None, "Subtitles disabled") if vid == "1" else (
+    captions = Mock(side_effect=lambda vid, proxy=None: (None, "temporary caption failure") if vid == "1" else (
         {"text": f"Transcript {vid}", "segments": []}, None))
     monkeypatch.setattr(YouTubeService, "fetch_transcript", captions)
     service = FeedSyncService(db, RecordingQueue())
     service.refresh(str(feed["_id"]))
     drain(transcript_queue)
     episode = db.episodes.find_one({"guid": "youtube:1"})
-    assert "禁用" in episode["transcript_fetch_error"]
+    assert episode["transcript_fetch_error"] == "temporary caption failure"
 
     captions.reset_mock()
-    captions.side_effect = lambda vid: ({"text": "Recovered transcript", "segments": []}, None)
+    captions.side_effect = lambda vid, proxy=None: ({"text": "Recovered transcript", "segments": []}, None)
     retry = service.refresh(str(feed["_id"]))
     # 缺字幕的剧集再次进队；已有文稿的两期不再排队
     assert retry["transcript_queue_depth"] == 1
     drain(transcript_queue)
-    captions.assert_called_once_with("1")
+    captions.assert_called_once_with("1", proxy=None)
     assert "transcript_fetch_error" not in db.episodes.find_one({"_id": episode["_id"]})
     assert db.transcripts.find_one({"episode_id": episode["_id"]})["text"] == "Recovered transcript"
 
@@ -127,13 +128,11 @@ def test_refresh_recovers_from_channel_fetch_failure(channel, monkeypatch):
 
 def test_slow_caption_worker_does_not_block_discovery(channel, monkeypatch, transcript_queue):
     db, feed, videos = channel
-    started, release, finished = Event(), Event(), Event()
+    started, release = Event(), Event()
 
-    def captions(vid):
+    def captions(vid, proxy=None):
         started.set()
         assert release.wait(5)
-        if vid == "new":
-            finished.set()
         return {"text": vid, "segments": []}, None
 
     monkeypatch.setattr(YouTubeService, "fetch_transcript", captions)
@@ -155,7 +154,7 @@ def test_slow_caption_worker_does_not_block_discovery(channel, monkeypatch, tran
     assert db.episodes.count_documents({}) == 4
     assert db.episodes.find_one({"guid": "youtube:new"})["title"] == "Newest"
     release.set()
-    assert finished.wait(5) or worker.wait(1)
+    assert worker.wait(5)
 
 
 def test_auto_refresh_shares_one_interval_and_limits_feeds_per_round(monkeypatch):
