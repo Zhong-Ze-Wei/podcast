@@ -37,23 +37,44 @@ def add_episode(db, **overrides):
     return episode_id
 
 
-def test_auto_provider_without_official_transcript_does_not_queue_cloud_task(monkeypatch):
+def test_auto_provider_without_official_transcript_falls_back_to_local_auto(monkeypatch):
+    """auto 无官方字幕时兜底到 local_auto（语言路由本地 ASR），不再是"无可用方式"。"""
+    from app.services import transcription_service as ts
+
     app = make_app()
     db = MockDB()
     episode_id = add_episode(db, transcript_url=None)
     monkeypatch.setattr(transcripts, "get_db", lambda: db)
-    monkeypatch.setattr(
-        transcripts.task_queue,
-        "submit_unique",
-        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("cloud task should not be queued")),
-    )
+    # ASR 服务可达（不走真实 socket）
+    monkeypatch.setattr(ts, "local_asr_available", lambda engines: True)
+    queued = {}
+
+    def fake_submit(*args, **kwargs):
+        queued["provider"] = args[3] if len(args) > 3 else kwargs.get("provider")
+        return "task-1"
+
+    monkeypatch.setattr(transcripts.task_queue, "submit", fake_submit)
+
+    with app.test_request_context(f"/api/transcripts/{episode_id}", method="POST", json={"provider": "auto"}):
+        response, status_code = transcripts.create_transcript(str(episode_id))
+
+    assert status_code in (200, 202), response.get_json()
+
+def test_auto_provider_rejected_when_asr_unreachable(monkeypatch):
+    from app.services import transcription_service as ts
+
+    app = make_app()
+    db = MockDB()
+    episode_id = add_episode(db, transcript_url=None)
+    monkeypatch.setattr(transcripts, "get_db", lambda: db)
+    monkeypatch.setattr(ts, "local_asr_available", lambda engines: False)
 
     with app.test_request_context(f"/api/transcripts/{episode_id}", method="POST", json={"provider": "auto"}):
         response, status_code = transcripts.create_transcript(str(episode_id))
 
     body = response.get_json()
     assert status_code == 400
-    assert body["error_code"] == "TRANSCRIPTION_PROVIDER_REQUIRED"
+    assert body["error_code"] == "ASR_SERVICE_UNREACHABLE"
 
 
 def test_assemblyai_provider_is_blocked_when_cloud_transcription_disabled(monkeypatch):

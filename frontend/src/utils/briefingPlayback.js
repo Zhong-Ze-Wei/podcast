@@ -21,3 +21,13 @@ export function getExternalPlaybackUrl(episode, startSeconds) {
   }
   return url.toString();
 }
+
+// Build embeds only from recognized platform IDs, never from arbitrary feed markup.
+export function getEmbeddedPlaybackUrl(episode, position) {
+  const start = Number.isFinite(position) && position >= 0 ? Math.floor(position) : 0;
+  const youtube = /^youtube:([A-Za-z0-9_-]{11})$/.exec(episode.guid || '');
+  if (youtube) return `https://www.youtube-nocookie.com/embed/${youtube[1]}?autoplay=1&playsinline=1&start=${start}`;
+  const bilibili = /^bilibili:(BV[A-Za-z0-9]+)$/.exec(episode.guid || '');
+  if (bilibili) return `https://player.bilibili.com/player.html?bvid=${bilibili[1]}&autoplay=1&t=${start}`;
+  return '';
+}

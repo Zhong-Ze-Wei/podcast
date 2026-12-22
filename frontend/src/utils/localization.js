@@ -25,6 +25,9 @@ export function formatPeriodLabel(period, language) {
       ? `${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(start)} · Monthly report`
       : `${period.start.slice(0, 4)}年${period.start.slice(5, 7)}月 月报`;
   }
+  if (period.type === 'day') {
+    return `${period.start.replaceAll('-', '.')} ${english ? 'Daily report' : '日报'}`;
+  }
   const end = new Date(start.getTime() + 6 * 86400000).toISOString().slice(0, 10);
   return `${period.start.replaceAll('-', '.')} — ${end.slice(0, 4) === period.start.slice(0, 4) ? end.slice(5).replace('-', '.') : end.replaceAll('-', '.')} ${english ? 'Weekly report' : '周报'}`;
 }

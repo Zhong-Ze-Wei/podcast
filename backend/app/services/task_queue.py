@@ -52,6 +52,7 @@ class TaskQueue:
 
         stale_tasks = list(self._db.tasks.find({
             "status": {"$in": ["pending", "processing"]},
+            "executor": {"$ne": "remote_asr"},
         }))
         recovered = 0
         now = datetime.utcnow()

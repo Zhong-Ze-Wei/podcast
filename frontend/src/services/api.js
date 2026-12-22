@@ -5,8 +5,9 @@
  * 与后端通信的服务层
  */
 import axios from 'axios';
+import { publicPath, resolveMediaPaths } from '../utils/publicPath';
 
-const API_BASE = '/api';
+const API_BASE = publicPath('/api');
 
 const api = axios.create({
   baseURL: API_BASE,
@@ -37,7 +38,7 @@ api.interceptors.request.use(config => {
 
 // 响应拦截器
 api.interceptors.response.use(
-  response => response.data,
+  response => response.config.responseType === 'blob' ? response.data : resolveMediaPaths(response.data),
   error => {
     const status = error.response?.status;
     const data = error.response?.data || {};
@@ -129,8 +130,9 @@ export const adminApi = {
 
 // Episodes API
 export const episodesApi = {
+  libraryRevision: (signal) => api.get('/episodes/library-revision', { signal }),
   list: (params = {}) => api.get('/episodes', { params }),
-  get: (id) => api.get(`/episodes/${id}`),
+  get: (id, config) => api.get(`/episodes/${id}`, config),
   update: (id, data) => api.put(`/episodes/${id}`, data),
   star: (id, starred) => api.post(`/episodes/${id}/star`, { starred }),
   read: (id, isRead) => api.post(`/episodes/${id}/read`, { is_read: isRead }),
@@ -146,7 +148,12 @@ export const transcriptsApi = {
   create: (episodeId, options = {}) => api.post(`/transcripts/${episodeId}`, options),
   delete: (episodeId) => api.delete(`/transcripts/${episodeId}`),
   fetch: (episodeId) => api.post(`/transcripts/${episodeId}/fetch`),
-  checkExternal: (episodeId) => api.get(`/transcripts/${episodeId}/check-external`)
+  checkExternal: (episodeId) => api.get(`/transcripts/${episodeId}/check-external`),
+  // 批量补齐文稿：默认整库挑缺稿且可下载的单集；传 episode_ids 则只处理指定范围（周报本期）
+  batch: (options = {}) => api.post('/transcripts/batch', options),
+  batchStatus: (episodeIds = []) => api.get('/transcripts/batch/status', {
+    params: { episode_ids: episodeIds.join(',') }
+  })
 };
 
 // Summaries API
@@ -176,6 +183,7 @@ export const tasksApi = {
 
 // Settings API
 export const settingsApi = {
+  getAsrWorker: () => api.get('/asr-worker/status'),
   getLlmConfigs: () => api.get('/settings/llm'),
   saveLlmConfigs: (data) => api.put('/settings/llm', data),
   testLlmConnection: (config) => api.post('/settings/llm/test', config),
@@ -190,6 +198,16 @@ export const settingsApi = {
   // 在线更新 B站登录态：立即生效并持久化 .env，返回实时验证结果
   updateBilibiliSessdata: (sessdata) => api.put('/settings/bilibili-sessdata', { sessdata }),
   setAiAnalysis: (enabled) => api.put('/settings/ai-analysis', { enabled }),
+  // 说话人真名解析：local_spk 转录后自动把 [SpeakerN] 换成真名
+  getSpeakerResolution: () => api.get('/settings/speaker-resolution'),
+  saveSpeakerResolution: (data) => api.put('/settings/speaker-resolution', data),
+  testSpeakerResolution: () => api.post('/settings/speaker-resolution/test'),
+  // 音频缓存：占用统计 / 上限设置 / 立即清理
+  getAudioCache: () => api.get('/settings/audio-cache'),
+  saveAudioCache: (data) => api.put('/settings/audio-cache', data),
+  enforceAudioCache: () => api.post('/settings/audio-cache/enforce'),
+  // 批量转录：挑无转录且可下载的单集提交本地 ASR
+  batchTranscribe: (data) => api.post('/transcripts/batch', data),
 };
 
 // Insights API (AI Briefing) —— strategy: summary | transcript | metadata；days: 时间窗口(1-30)
@@ -217,6 +235,67 @@ export const insightsApi = {
     link.click();
     document.body.removeChild(link);
   }
+};
+
+export const dailyReportsApi = {
+  get: (date, force = false, signal) => force
+    ? api.post('/daily-reports/generate', { date }, { signal, timeout: 180000 })
+    : api.get('/daily-reports', { params: { ...(date && { date }) }, signal }),
+  archive: signal => api.get('/daily-reports/archive', { signal }),
+  pdf: (date, lang, signal) => api.get('/daily-reports/pdf', { params: { date, lang }, responseType: 'blob', timeout: 60_000, signal }),
+};
+
+// 录音文稿检索 / 问答
+export const searchApi = {
+  status: () => api.get('/search/status'),
+  transcripts: (q, limit = 20) => api.get('/search/transcripts', { params: { q, limit } }),
+  ask: (question, limit = 8, history = [], scope = {}, signal) => api.post('/search/ask', {
+    question, limit, history,
+    ...(scope.episodeId ? { episode_id: scope.episodeId } : {}),
+    ...(scope.scope ? { scope: scope.scope } : {}),
+    ...(scope.issue ? { issue: scope.issue } : {}),
+  }, { signal }),
+  // 单集问答上下文：主人翁人物卡 + 要点摘要（后端带缓存）
+  episodeContext: (episodeId, refresh = false) => api.get(`/search/episode-context/${episodeId}`, { params: refresh ? { refresh: 1 } : {} }),
+  // SSE 流式问答：onEvent(kind, data)，kind ∈ sources/delta/error/done；scope: { episodeId, scope: 'briefing' }
+  askStream: async (question, { limit = 8, history = [], onEvent, signal, ...scope } = {}) => {
+    const headers = { 'Content-Type': 'application/json' };
+    const token = getAuthToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const response = await fetch(`${API_BASE}/search/ask/stream`, {
+      method: 'POST', headers, signal,
+      body: JSON.stringify({
+        question, limit, history,
+        ...(scope.episodeId ? { episode_id: scope.episodeId } : {}),
+        ...(scope.scope ? { scope: scope.scope } : {}),
+        ...(scope.issue ? { issue: scope.issue } : {}),
+      }),
+    });
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let completed = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sep;
+      while ((sep = buffer.indexOf('\n\n')) >= 0) {
+        const block = buffer.slice(0, sep);
+        buffer = buffer.slice(sep + 2);
+        let kind = 'message';
+        let data = '';
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event: ')) kind = line.slice(7).trim();
+          else if (line.startsWith('data: ')) data = line.slice(6);
+        }
+        if (kind === 'done') completed = true;
+        try { onEvent(kind, data ? JSON.parse(data) : {}); } catch { /* 忽略坏块 */ }
+      }
+    }
+    if (!completed) throw new Error('回答连接提前结束');
+  },
 };
 
 export default api;

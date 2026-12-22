@@ -1,0 +1,62 @@
+# 域名部署与 Mac 转写
+
+入口：https://www.zz-home.site/podcast/ 。Finance 继续使用 `/finance/`，两者是独立进程。
+
+## 数据与转写
+
+云端 MongoDB 是唯一主库，保留原账号、订阅、阅读状态、字幕和简报。迁移后的完整集合计数保存在服务器 `/etc/podcast/migration-counts.json`。原本机 Docker 前后端已停止，MongoDB 和迁移前备份保留；不要同时使用旧站点写入数据。
+
+```mermaid
+flowchart LR
+  U[浏览器] -->|HTTPS| S[云端网页、API、主库]
+  M[Mac worker] -->|领取任务、心跳、上传字幕| S
+  M --> A[本机 ASR 模型]
+```
+
+用户在网站触发转写，云端持久化排队。Mac 通过出站 HTTPS 领取任务，按需启动已有 Paraformer、Qwen3-ASR 或说话人分离服务。云端已有音频时提供受租约保护的下载，否则 Mac 从节目来源下载。识别结果先保存在本地，再上传云端；连接中断后可复用已生成结果。没有新增公网入口或开放 Mac 的 ASR 端口到互联网。
+
+工作进程每 15 秒领取任务，执行时每 25 秒续租；90 秒无心跳显示离线，租约 180 秒到期后任务可重新领取。每次提交最多尝试 3 次，耗尽后显示失败，检查设备后手动重试。重复上传不会生成重复字幕；取消任务会撤销租约。Mac 离线时网页与已有内容仍可用，新转写等待上线。任务恢复使用单个 Gunicorn worker 配合线程；不要直接增加进程数，保存阶段的锁目前在进程内。
+
+Mac LaunchAgent：`~/Library/LaunchAgents/com.zz.podcast-asr-worker.plist`。登录后自动运行，睡眠或关机期间不会转写。配置与日志在 `~/.local/share/podcast-deploy/worker.env`、`worker.log`；目录权限 700，配置权限 600。该配置只需要独立 worker token，不需要数据库、Aiping 或 Tavily 凭证。模型启动标签在 `backend/remote_asr_worker.py` 的 `ENGINES` 中；此部署复用现有模型，不重新下载权重。
+
+安装工作进程依赖：在 `backend` 目录执行 `uv sync --group remote-worker`。参照 `worker.env.example` 建立私有配置，将 `PODCAST_WORKER_ENV` 指向它，再运行 `python remote_asr_worker.py`。运行环境的 PATH 必须包含 ffmpeg。在私有配置中将 ffmpeg 所在目录加入 PATH。
+
+## 服务与凭证
+
+- 当前代码：`/opt/podcast/current` 指向版本目录；前端软链接 `/var/www/podcast`。
+- Python 环境：`/opt/podcast/venv`，当前服务器使用 Python 3.11；安装依赖使用 `pip install -r deploy/requirements.txt`。服务 `podcast.service` 监听 `127.0.0.1:5100`。
+- MongoDB：仅监听 `127.0.0.1:27017`，启用认证，应用账号只可读写 podcast 库。
+- 数据与媒体：`/var/lib/podcast`；原文件路径已转换为云端路径。
+- 服务端密钥：`/etc/podcast/podcast.env`，root 所有、600，父目录 700。systemd 读取后注入应用。数据库保存受限的 `env:` 引用，管理接口遮盖密钥。
+- Nginx 使用现有域名证书，保留 Finance 路由。业务 API 验证登录、管理接口验证管理员身份，媒体文件延续现有公开资源路由。登录与 API 分别限流；API access log 关闭，避免音频 query token 被记入访问日志。
+
+Aiping 的默认模型是 `DeepSeek-V4.1-Flash-1017`，只允许 `DeepSeek` 官方服务商；`GLM-5.3-Flash` 只允许 `智谱`，`allow_fallbacks=false`。2026-11-17 验证时 DeepSeek 可用，GLM 官方线路返回 503“暂无可用服务商”；保留配置但不自动换商。
+
+搜索优先 Tavily，失败或没有结果时可使用 Aiping 的 DeepSeek `deepseek_web_search` 工具。引用只取上游真实搜索结果，不能把模型生成文字当作检索证据。设置了包含/排除域名过滤时不切换到不支持同等过滤的搜索方式。
+
+Finance 与播客可以共享上游 key，但会共享额度与泄露影响范围。此部署只修改播客配置。建议上游支持时使用独立项目 key 和消费限额。服务端存储可以避免正常浏览器请求暴露 key，但应用漏洞、恶意管理员、服务器入侵、配置或备份泄露仍然可能泄密；服务器密码不是唯一保护。
+
+更换上游 key：更新服务器私有环境文件中的对应变量并 `systemctl restart podcast`。更换 worker token 时，同步修改 Mac 私有配置与服务器 `ASR_WORKER_TOKEN_SHA256`，然后重启服务及 LaunchAgent；不要把原始 token 放到命令行、日志或仓库。
+
+## 发布、回滚与备份
+
+构建前端时使用 `vite build --base=/podcast/`。发布包仅包含后端源码、前端构建产物和 deploy 文件，不包含 `.env`、数据库、日志、虚拟环境或模型。新版本放入 `/opt/podcast/releases/`，将其 `backend/.runtime` 链接到 `/var/lib/podcast/runtime`；切换 `current` 软链接后重启服务。回滚时将链接切回上一个版本，再重启；不要回滚数据库或覆盖用户新产生的数据。
+
+`podcast-backup.timer` 每日台北时间 03:45 后随机延迟最多 5 分钟备份，保留 14 天。备份位置 `/var/backups/podcast/<UTC 时间>/`，包含 `database.gz`、`files.tar.gz`、`podcast.env`，目录仅 root 可访问。迁移前快照也保存在该父目录。这是同机备份；应另行加密复制到不同机器才能覆盖服务器磁盘损坏。
+
+恢复前停止 podcast 并保存当前快照。数据库使用私有 `mongorestore --config` 文件认证，先以 `--nsFrom=podcast.* --nsTo=podcast_restore_check.*` 恢复到临时库核对，再决定是否替换生产数据。媒体与 runtime 解包到 `/var/lib/podcast`，确保归属 podcast 用户、非公开权限。环境文件恢复到 `/etc/podcast` 后按需轮换旧密钥，再启动服务。
+
+## 验收
+
+- 真实链路：云端下发约 40 秒的现有英文音频，Mac 自动启动 Qwen3-ASR，约 7 秒完成并上传字幕；临时验证记录已清理，原节目未改动。此验证没有覆盖三个模型的所有语言和说话人功能。
+- 针对性测试覆盖租约并发、离线排队、重试上限、取消、重复上传、密钥作用域、官方服务商约束及搜索证据。
+- 桌面与手机浏览器验证登录页、历史内容及子路径，无浏览器错误或横向溢出。
+- 在线转写状态卡片、音频 Range 请求（206）、管理接口匿名拒绝（401）、私有文件路径拒绝（403）及 Finance 页面（200）已实测。
+- 最终备份已恢复到独立临时数据库并核对核心集合，文件归档可读取。临时恢复库已删除。
+- 发布前从实际候选提交运行前后端测试及构建，分别报告通过、失败与依赖环境跳过的项目。
+
+## 日报与问答
+
+- 日报：`/podcast/briefing?period_type=day` 默认打开最新有内容的一期。往期列表只列已生成的期刊；浏览空日期不会调用模型。管理员在日报页底部手动更新选中的期刊，生成失败或没有新内容时保留已发布的版本。旧版日报和问答链接会进入统一阅读器。
+- 日报 PDF：已发布的日报可导出为连续单页。部署需安装 WeasyPrint 的 Pango 系统库与 `fonts-noto-cjk`，并在服务环境设置 `PODCAST_PUBLIC_URL=https://www.zz-home.site/podcast`，供 PDF 里的日报和节目链接使用。
+- 问答：`/podcast/qa` 默认跨资料库检索。从日报、周报、月报进入「问本期」时，服务端只读取对应期刊；从日报条目进入可以继续查对应节目的文稿。引用预览提供原文片段，带时间戳的节目可直接开始播放。对话及草稿按用户和范围保存在当前浏览器标签页的会话存储，返回时可以接着问。

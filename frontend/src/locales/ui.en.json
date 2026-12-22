@@ -1,4 +1,5 @@
 {
+  "macAudioPreparing": "Waiting for the Mac to sync the audio. Playback will start when it is ready.",
   "subscriptionRefreshStartedEpisodesWillUpdateWhen": "Subscription refresh started. Episodes will update when it finishes.",
   "couldNotStartTheSubscriptionRefreshPlease": "Could not start the subscription refresh. Please retry.",
   "couldNotLoadThisSubscription": "Could not load this subscription.",
@@ -344,7 +345,7 @@
   "summarized": "Summarized",
   "error": "Error",
   "thisEpisodeHasNoOfficialSubtitles": "This episode has no official subtitles.",
-  "localTranscriptionComponentsAreNotInstalled": "Local transcription components are not installed.",
+  "localTranscriptionComponentsAreNotInstalled": "Whisper components not installed (legacy engine). Prefer the local ASR services: auto-routing / fast / accurate — no install needed.",
   "cloudTranscriptionIsDisabled": "Cloud transcription is disabled.",
   "thisEpisodeHasNoAvailableAudio": "This episode has no available audio.",
   "aTaskIsAlreadyRunningForThis": "A task is already running for this episode.",
@@ -533,5 +534,18 @@
   "transcriptQueueBacklog": "{{count}} episodes queued, about {{duration}} to finish.",
   "resetAllFive": "Reset all five",
   "resetAllFiveHint": "Rebuild all five sections for this period from current interests and latest material",
-  "reportOutdated": "Material changed — you can reset"
+  "reportOutdated": "Material changed — you can reset",
+  "localParaformer": "Local Paraformer (fast)",
+  "localQwenAsr": "Local Qwen3-ASR (accurate)",
+  "localSpkAsr": "Local · speaker diarized",
+  "localAsrServiceHint": "Calls the local CapsWriter ASR service, no API cost",
+  "localSpkAsrHint": "Calls the local diarization service, output tagged with [Speaker]",
+  "asrServiceUnreachable": "Local ASR services unreachable (host :6016/:6017/:8767). They are managed by launchd and auto-start on reboot.",
+  "localAutoAsr": "Smart routing (recommended)",
+  "localAutoAsrHint": "Chinese → Paraformer (fast), English → Qwen3-ASR (accurate)",
+  "daily": "Daily",
+  "dailyDiscovery": "Discoveries",
+  "dailyPerspectives": "Perspectives",
+  "dailyThreads": "Threads",
+  "today": "Today"
 }

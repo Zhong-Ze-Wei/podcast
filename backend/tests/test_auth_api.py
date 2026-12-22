@@ -134,3 +134,29 @@ def test_registration_requires_admin_approval():
 
     ok = client.post("/api/auth/login", json={"email": "newbie@example.com", "password": "password123"})
     assert ok.status_code == 200
+
+
+def test_library_revision_requires_login_and_detects_new_transcript(monkeypatch):
+    from app.api.episodes import episodes_bp
+
+    app = make_app()
+    app.register_blueprint(episodes_bp, url_prefix="/api/episodes")
+    monkeypatch.setattr(
+        type(app.db.episodes), "estimated_document_count",
+        lambda self: self.count_documents({}), raising=False,
+    )
+    client = app.test_client()
+    path = "/api/episodes/library-revision"
+    assert client.get(path).status_code == 401
+
+    response = client.post("/api/auth/register", json={
+        "email": "reader@example.com",
+        "password": "password123",
+    })
+    token = response.get_json()["data"]["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    before = client.get(path, headers=headers).get_json()["data"]
+    app.db.transcripts.insert_one({"text": "Published subtitle"})
+    after = client.get(path, headers=headers).get_json()["data"]
+    assert after["transcripts"]["count"] == before["transcripts"]["count"] + 1
+    assert after["episodes"] == before["episodes"]

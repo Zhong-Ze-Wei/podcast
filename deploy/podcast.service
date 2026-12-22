@@ -1,0 +1,26 @@
+[Unit]
+Description=PodMaster web and background jobs
+After=network-online.target mongod.service
+Wants=network-online.target
+Requires=mongod.service
+
+[Service]
+User=podcast
+Group=podcast
+WorkingDirectory=/opt/podcast/current/backend
+EnvironmentFile=/etc/podcast/podcast.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/podcast/venv/bin/gunicorn --bind 127.0.0.1:5100 --workers 1 --threads 8 --timeout 600 --access-logfile /dev/null app:create_app()
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/podcast
+MemoryMax=800M
+TasksMax=160
+
+[Install]
+WantedBy=multi-user.target

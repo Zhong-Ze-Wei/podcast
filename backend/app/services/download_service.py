@@ -9,6 +9,49 @@ from .youtube_service import YouTubeService
 from .bilibili_service import BilibiliService
 
 
+# 转录原料音频压到语音够用的规格：单声道 16kHz 32kbps mp3（约 14MB/小时），
+# 转录完不必留原始的高码率音轨。
+SHRINK_BITRATE = os.getenv("AUDIO_SHRINK_BITRATE", "32k")
+
+
+def _shrink_audio(path):
+    """把下载的音轨压成适合 ASR 的小文件；失败或压完没变小就保留原文件。"""
+    import subprocess
+
+    if not path or not os.path.isfile(path):
+        return path
+    try:
+        if os.path.getsize(path) <= 2 * 1024 * 1024:
+            return path
+    except OSError:
+        return path
+    stem, _ext = os.path.splitext(path)
+    target = stem + ".speech.mp3"
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", path,
+             "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame",
+             "-b:a", SHRINK_BITRATE, target],
+            capture_output=True, timeout=180,
+        )
+    except Exception:
+        return path
+    if result.returncode != 0 or not os.path.isfile(target):
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        return path
+    try:
+        if os.path.getsize(target) >= os.path.getsize(path) * 0.95:
+            os.remove(target)
+            return path
+        os.remove(path)
+    except OSError:
+        return path
+    return target
+
+
 class DownloadService:
     def __init__(self, db):
         self.db = db
@@ -42,6 +85,7 @@ class DownloadService:
             audio_path, error = service.download_audio(video_id)
             if error:
                 raise ValueError(error)
+            audio_path = _shrink_audio(audio_path)
             self.db.episodes.update_one({"_id": oid}, {"$set": {
                 "local_path": audio_path, "has_local_audio": True,
                 "status": Episode.STATUS_DOWNLOADED, "updated_at": datetime.utcnow(),
@@ -121,6 +165,10 @@ def _download_episode_sync(db, episode_id: str, progress_callback=None):
         response.close()
         if os.path.exists(partial_path):
             os.remove(partial_path)
+
+    # 转录原料压小：大文件转成单声道 16kHz mp3，省磁盘
+    filepath = _shrink_audio(filepath)
+    filename = os.path.basename(filepath)
 
     if progress_callback:
         progress_callback(95)

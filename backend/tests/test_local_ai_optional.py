@@ -49,12 +49,16 @@ def test_local_whisper_task_rejected_when_component_missing(monkeypatch):
     assert "setup_local_ai" in body["message"]
 
 
-def test_video_transcribe_rejected_when_whisperx_missing(monkeypatch):
+def test_video_transcribe_rejected_when_asr_unreachable(monkeypatch):
+    """视频转写走本地 ASR 服务路由；服务不可达时明确拒绝（不再检查 whisperx）。"""
+    from app.services import transcription_service as ts
+
     app = make_auth_app((transcripts_bp, "/api/transcripts"))
     user = add_user(app.db, "u@example.com")
     episode_id = _add_episode(app.db, guid="youtube:abc123")
 
     monkeypatch.setattr(whisperx_service, "is_available", lambda: False)
+    monkeypatch.setattr(ts, "local_asr_available", lambda engines: False)
     client = app.test_client()
     resp = client.post(
         f"/api/transcripts/{episode_id}/fetch-video-audio",
@@ -62,7 +66,7 @@ def test_video_transcribe_rejected_when_whisperx_missing(monkeypatch):
     )
 
     assert resp.status_code == 400
-    assert resp.get_json()["error_code"] == "LOCAL_AI_NOT_INSTALLED"
+    assert resp.get_json()["error_code"] == "ASR_SERVICE_UNREACHABLE"
 
 
 def test_detect_variant_matrix(monkeypatch):

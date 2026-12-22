@@ -1,0 +1,2 @@
+-r ../backend/requirements.docker.txt
+gunicorn==27.0.1

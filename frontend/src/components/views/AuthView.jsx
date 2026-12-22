@@ -19,6 +19,7 @@ const AuthView = ({ onAuthenticated }) => {
     event.preventDefault();
     setLoading(true);
     setError('');
+    setNotice('');
     try {
       const response = mode === 'login'
         ? await authApi.login({ username: identity, password })
@@ -29,6 +30,7 @@ const AuthView = ({ onAuthenticated }) => {
         onAuthenticated(payload.user);
       } else {
         setNotice(t("ui.registeredSuccessfullyYouCanSignInAfter"));
+        setPassword('');
         setMode('login');
       }
     } catch (err) {
@@ -41,7 +43,6 @@ const AuthView = ({ onAuthenticated }) => {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center px-6">
       <div className="absolute top-4 right-4"><LanguageSwitcher /></div>
-      <div className="fixed bottom-2 right-3 text-[10px] text-zinc-600">build: mobile-v2</div>
       <div className="w-full max-w-md">
         <div className="mb-8">
           <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-indigo-500/10 border border-indigo-500/30 mb-5">
@@ -83,7 +84,7 @@ const AuthView = ({ onAuthenticated }) => {
               autoComplete="username"
               required
               className="w-full bg-zinc-950 border border-zinc-800 rounded-md pl-10 pr-3 py-2.5 text-sm text-white outline-none focus:border-indigo-500"
-              placeholder="zz"
+              placeholder={mode === 'login' ? 'zz-home' : t('auth.identity')}
             />
           </div>
 

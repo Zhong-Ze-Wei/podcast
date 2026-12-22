@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily Podcast backup
+
+[Timer]
+OnCalendar=*-*-* 19:45:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

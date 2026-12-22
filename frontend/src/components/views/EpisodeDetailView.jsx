@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Play, Mic2, AlertCircle, ChevronLeft,
-  Sparkles, CheckCircle2, Clock, DollarSign,
+  Sparkles, CheckCircle2, Clock, DollarSign, MessageSquare,
   Languages, TrendingUp, AlertTriangle, Quote, Download
 } from 'lucide-react';
 import { episodesApi, transcriptsApi, summariesApi, promptTemplatesApi } from '../../services/api';
@@ -24,7 +24,7 @@ const EpisodeStatusBadge = ({ status, transcriptSource }) => {
   let transcriptLabel = t('status.transcribed');
   if (transcriptSource?.startsWith('official')) transcriptLabel = t('status.officialTranscript');
   else if (['youtube', 'bilibili'].includes(transcriptSource)) transcriptLabel = t('status.platformTranscript');
-  else if (['local_whisper', 'local_whisperx', 'assemblyai'].includes(transcriptSource)) transcriptLabel = t('status.audioTranscribed');
+  else if (['local_whisper', 'local_whisperx', 'local_paraformer', 'local_qwen', 'local_spk', 'assemblyai'].includes(transcriptSource)) transcriptLabel = t('status.audioTranscribed');
   const STATUS_BADGES = {
     new: { label: t("ui.noTranscript"), cls: 'bg-zinc-700/60 text-zinc-300' },
     downloading: { label: t("ui.downloading"), cls: 'bg-blue-500/15 text-blue-300 animate-pulse' },
@@ -52,7 +52,7 @@ const EpisodeStatusBadge = ({ status, transcriptSource }) => {
  * - AI生成的摘要
  * - 节目元信息
  */
-const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onTabChange: setActiveTab, onBack, onRefresh, onPlay }) => {
+const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onTabChange: setActiveTab, onBack, onRefresh, onPlay, onOpenAsk }) => {
   const { t, i18n } = useTranslation();
   const [transcript, setTranscript] = useState(null);
   const [summary, setSummary] = useState(null);
@@ -132,7 +132,7 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
   const aiEnabled = episode?.actions?.summarize?.reason_code !== 'AI_ANALYSIS_DISABLED';
   const canSummarize = Boolean(episode?.actions?.summarize?.allowed);
   const actionReasons = {
-    NO_TRANSCRIPT_URL: t('status.noOfficialTranscript'), LOCAL_AI_NOT_INSTALLED: t("ui.localTranscriptionComponentsAreNotInstalled"),
+    NO_TRANSCRIPT_URL: t('status.noOfficialTranscript'), LOCAL_AI_NOT_INSTALLED: t("ui.localTranscriptionComponentsAreNotInstalled"), ASR_SERVICE_UNREACHABLE: t("ui.asrServiceUnreachable"),
     CLOUD_TRANSCRIPTION_DISABLED: t("ui.cloudTranscriptionIsDisabled"), NO_AUDIO_URL: t("ui.thisEpisodeHasNoAvailableAudio"),
     TASK_IN_PROGRESS: t("ui.aTaskIsAlreadyRunningForThis"), ALREADY_DOWNLOADED: t("ui.audioAlreadyDownloaded"),
     ALREADY_TRANSCRIBED: t("ui.thisEpisodeAlreadyHasATranscript"), NO_TRANSCRIPTION_PROVIDER: t("ui.noTranscriptionMethodIsAvailable"),
@@ -152,8 +152,10 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
   const hasLocalAudio = Boolean(episode?.artifacts?.local_audio);
   const transcriptionOptions = [
     { value: 'official', label: t('status.officialTranscript'), description: t('status.officialTranscriptHint') },
-    { value: 'local_whisper', label: t("ui.localWhisper"), description: hasLocalAudio ? t("ui.transcribeDownloadedAudioOnThisComputer") : t("ui.downloadAudioInTheBackgroundThenTranscribe") },
-    { value: 'local_whisperx', label: 'WhisperX', description: hasLocalAudio ? t("ui.useDownloadedAudioForAdvancedLocalTranscription") : t("ui.downloadAudioInTheBackgroundThenTranscribe2") },
+    { value: 'local_auto', label: t("ui.localAutoAsr"), description: t("ui.localAutoAsrHint") },
+    { value: 'local_paraformer', label: t("ui.localParaformer"), description: t("ui.localAsrServiceHint") },
+    { value: 'local_qwen', label: t("ui.localQwenAsr"), description: t("ui.localAsrServiceHint") },
+    { value: 'local_spk', label: t("ui.localSpkAsr"), description: t("ui.localSpkAsrHint") },
     { value: 'assemblyai', label: t("ui.assemblyAICloud"), description: t("ui.transcribeWithTheEnabledPaidCloudService") },
   ].map(option => {
     const provider = episode?.transcription_providers?.find(provider => provider.id === option.value);
@@ -164,6 +166,9 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
   const transcriptSourceLabels = {
     local_whisper: t("ui.localWhisper"),
     local_whisperx: 'WhisperX',
+    local_paraformer: t("ui.localParaformer"),
+    local_qwen: t("ui.localQwenAsr"),
+    local_spk: t("ui.localSpkAsr"),
     assemblyai: t("ui.assemblyAICloud"),
     official: t('status.officialTranscript'),
     official_srt: t("ui.officialSRT"),
@@ -252,10 +257,13 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
     if (episode?.id) {
       setError(null);
       setSuccessMsg(null);
-      loadTranscriptWithAutoFetch();
       loadSummary();
     }
   }, [episode?.id]);
+
+  useEffect(() => {
+    if (episode?.id) loadTranscriptWithAutoFetch();
+  }, [episode?.id, episode?.has_transcript]);
 
   const loadTranscriptWithAutoFetch = async () => {
     setTranscriptLoading(true);
@@ -455,7 +463,8 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
   if (!episode) return null;
 
   return (
-    <div className="flex flex-col h-full bg-zinc-950 text-zinc-100 overflow-hidden animate-in">
+    <div className="flex h-full bg-zinc-950 text-zinc-100 overflow-hidden animate-in">
+      <div className="flex min-w-0 flex-1 flex-col">
       <div className="px-4 md:px-8 py-6 border-b border-zinc-800 flex items-start gap-4 md:gap-6 bg-zinc-900/20">
         <button onClick={onBack} aria-label={t("ui.backToPreviousPage")} className="mt-1 p-2 hover:bg-zinc-800 rounded-full transition-colors text-zinc-400 hover:text-white">
           <ChevronLeft size={24} />
@@ -477,6 +486,9 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
             >
               <Play size={18} fill="currentColor" stroke="none" /> {t('detail.playEpisode')}
             </button>
+            {onOpenAsk && <button type="button" className="studio-control" onClick={() => onOpenAsk({ episodeId: episode.id, label: episode.title })}>
+              <MessageSquare size={16} />{t('research.askEpisode')}
+            </button>}
             <div className="flex gap-2">
               <button
                 onClick={generateTranscript}
@@ -1214,6 +1226,7 @@ const EpisodeDetailView = ({ episode: episodeProp, activeTab = 'transcript', onT
             </div>
           )}
         </div>
+      </div>
       </div>
     </div>
   );

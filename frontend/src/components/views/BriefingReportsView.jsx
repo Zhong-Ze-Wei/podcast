@@ -15,7 +15,8 @@ import { useTask, useTasks } from '../tasks/TasksContext';
 import { importBrowserFavorites, loadReportFavoriteIds, restoreReportTask } from '../../utils/briefingPersistence';
 import { getBriefingLayouts } from '../../utils/briefingLayouts';
 import { readBriefingRoute, briefingPath, captureReadingPosition, restoreReadingPosition } from '../../utils/readingContext';
-import BriefingPeriodBar from './BriefingPeriodBar';
+import { BriefingEditionHeader, BriefingEditionTabs, EDITION_PANEL_ID, editionTabId } from './BriefingEditionHeader';
+import DailyReportsView from './DailyReportsView';
 import BriefingMaterialsDialog from './BriefingMaterialsDialog';
 import BriefingQuotePopover from './BriefingQuotePopover';
 import EpisodeAnalysisContent from '../briefing/EpisodeAnalysisContent';
@@ -23,6 +24,7 @@ import { evidenceGallery } from '../../utils/evidenceNavigation';
 import './briefing-reports.css';
 import './briefing-modes.css';
 import './briefing-card-layout.css';
+import './briefing-period-reader.css';
 
 
 function payload(response) { return response?.data ?? response; }
@@ -36,13 +38,7 @@ function timeText(value) {
 function dateText(value) {
   return formatUiDate(value, i18n.resolvedLanguage, { month: 'long', day: 'numeric' });
 }
-function currentPeriodStart(type) {
-  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Hong_Kong' }).format(new Date());
-  if (type === 'month') return day.slice(0, 7) + '-01';
-  const date = new Date(day + 'T00:00:00Z');
-  date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
-  return date.toISOString().slice(0, 10);
-}
+const periodParams = ({ type, start }) => ({ period_type: type, ...(start ? { period_start: start } : { prefer_published: 1 }) });
 function readStored(storage, key, fallback) {
   const stored = storage.getItem(key);
   if (!stored) return fallback;
@@ -109,7 +105,7 @@ function Excerpt({ card, provenance, sources, feeds, onRead, onListen, onSource,
   const evidence = card.evidence || (!isQuote && card.quote ? [card] : []);
   const evidenceCount = new Set(evidence.map(quote => quote.source_id)).size;
   const listen = () => onListen({ ...card, episode_id: episodeId, original_url: source.original_url || source.url || source.link });
-  return <article className={`br-excerpt br-mode-card br-item-${card.kind}`} data-item-id={card.id} data-quote-id={isQuote ? card.id : undefined}>
+  return <article tabIndex={-1} className={`br-excerpt br-mode-card br-item-${card.kind}`} data-item-id={card.id} data-quote-id={isQuote ? card.id : undefined}>
     <p className="br-card-provenance br-field-label">{provenance}</p>
     <div className="br-excerpt-heading">{isQuote ? (card.brief || card.context) && <p className="br-brief">{card.brief || card.context}</p> : <span className="br-card-kicker">{card.kind === 'connection' ? t("ui.valueValueEpisodes", { value1: CONNECTION_LABELS[card.relation] || t("ui.connection"), value2: evidenceCount }) : card.kind === 'resource' ? `${RESOURCE_LABELS[card.resource_kind] || t("ui.resource")} · ${['recommended', 'explicit_recommendation'].includes(card.relation) ? t("ui.guestRecommendation") : t("ui.mentionedInTheEpisode")}` : KIND_LABELS[card.kind]}</span>}</div>
     <div className="br-excerpt-words">{isQuote ? <OriginalQuote card={card} /> : <><h2 className="br-mode-card-title">{card.title}</h2><p className="br-mode-card-text">{card.text}</p></>}</div>
@@ -118,7 +114,7 @@ function Excerpt({ card, provenance, sources, feeds, onRead, onListen, onSource,
     <footer className="br-excerpt-footer">
       <div className="br-source-identity"><Cover source={{ ...source, feed: card.feed || source.feed }} feeds={feeds} /><div className="br-source-info"><div className="br-source-byline"><strong>{card.feed || source.feed || t("ui.sourcePodcast")}</strong>{card.speaker && <span>{card.speaker}</span>}</div>{episodeTitle && <span className="br-source-episode" title={episodeTitle}>{episodeTitle}</span>}</div></div>
       <div className="br-excerpt-actions">
-        <button className="br-text-button" onClick={() => onRead(card.source_id)}>{t("ui.readEpisode")}</button>
+        {card.source_id && <button className="br-text-button" onClick={() => onRead(card.source_id)}>{t("ui.readEpisode")}</button>}
         {episodeId && <button className="br-text-button br-listen" onClick={listen}>{t("ui.listenAt", { time: timeText(card.start) || t("ui.theBeginning") })}</button>}
         <button className={`br-favorite-button ${saved ? 'is-saved' : ''}`} aria-label={saved ? t("ui.unsaveThisItem") : t("ui.saveThisItem")} title={!canFavorite ? t("ui.yourAccountHasReadOnlyAccess2") : saved ? t("ui.savedClickToUnsave") : t("ui.saveToFavorites")} disabled={!canFavorite || savingFavorite} aria-pressed={saved} onClick={() => onToggleQuote(favoriteKey)}><Heart size={19} fill={saved ? 'currentColor' : 'none'} /></button>
         <details className="br-more"><summary aria-label={t("ui.moreItemActions")} title={t("ui.moreItemActions")}><MoreHorizontal size={19} /></summary><div className="br-more-menu">
@@ -214,12 +210,13 @@ function PdfPreview({ report, pages, style, density, onDensityChange, onStyleCha
   </section></div>, document.body);
 }
 
-export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpisode, onListen, onOpenMenu, hasPlayer = false, section = 'reports', navigation, onNavigationStateChange, onSectionChange }) {
+export default function BriefingReportsView({ currentUser, dailyRevision, feeds = [], onOpenEpisode, onListen, onDailyListen, onOpenAsk, onOpenMenu, hasPlayer = false, section = 'reports', navigation, onNavigationStateChange, onSectionChange }) {
   const { t } = useTranslation();
   const MODES = [
   { id: 'core', name: t("ui.keyTakeaways") }, { id: 'quotes', name: t("ui.selectedQuotations") },
   { id: 'connections', name: t("ui.commonGroundDifferences") }, { id: 'concepts', name: t("ui.conceptsMethods") },
   { id: 'resources', name: t("ui.mentionedResources") },
+  { id: 'beta1', name: t("ui.dailyDiscovery") },
 ];
   const LAYOUTS = getBriefingLayouts(t);
   const userId = currentUser?.id || currentUser?._id || 'guest';
@@ -231,7 +228,10 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
   const [mode, setMode] = useState('core');
   const savedOnly = section === 'saved';
   const [visibleCount, setVisibleCount] = useState(INITIAL_CARDS);
-  const [periodScope, setPeriodScope] = useState({ owner: userId, type: 'week', start: null });
+  const [periodScope, setPeriodScope] = useState(() => {
+    const route = readBriefingRoute(window.location.search);
+    return { owner: userId, type: navigation?.periodType || route.periodType, start: navigation?.periodStart || route.periodStart };
+  });
   const [interests, setInterests] = useState([{ label: 'AI', enabled: true }, { label: 'LLM', enabled: true }]);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [exclusions, setExclusions] = useState({ episodes: [], feeds: [] });
@@ -276,8 +276,14 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
   scopeRef.current = periodScope;
   userIdRef.current = userId;
   const modes = (snapshot?.modes || MODES).map(item => ({ ...item, name: MODES.find(mode => mode.id === item.id)?.name || item.name, description: t(`ui.modeDescription.${item.id}`) }));
-  const info = modes.find(item => item.id === mode) || MODES[0];
-  const report = !loading ? snapshot?.reports?.[mode] : null;
+  const dailyReader = periodScope.type === 'day' && section === 'reports';
+  const editionReader = !dailyReader && section === 'reports' && !readingSource;
+  const visibleModes = modes.filter(item => !item.id.startsWith('beta'));
+  const effectiveMode = visibleModes.some(item => item.id === mode) ? mode : 'core';
+  const info = modes.find(item => item.id === effectiveMode) || MODES[0];
+  const editionReports = loading ? {} : snapshot?.reports || {};
+  const report = editionReports[effectiveMode];
+  const editionTarget = useRef(null);
   const sources = readingSource && favoriteReadingSources ? favoriteReadingSources : report?.sources || snapshot?.sources || [];
   const allItems = itemsIn(report);
   const failedEpisodeCount = report?.analysis?.failed_episodes?.length || 0;
@@ -305,14 +311,14 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
   }, [userId]);
   const hasMaterials = (period?.transcript_count ?? sources.length) > 0;
   const readingContext = () => ({ owner: userId, periodType: period?.type || periodScope.type, periodStart: period?.start || periodScope.start, mode, selectedTag: '', readingSource, reportScrollTop: readingScrollRef.current, scroll: captureReadingPosition(viewRef.current) });
-  const publishContext = () => onNavigationStateChange(readingContext());
+  const publishContext = () => { if (!dailyReader) onNavigationStateChange(readingContext()); };
   useEffect(() => {
     publishContext();
-    if (!loading && window.location.pathname.startsWith('/briefing')) {
+    if (!dailyReader && !loading && appPath(window.location.pathname).startsWith('/briefing')) {
       const context = readingContext();
       window.history.replaceState({ ...window.history.state, briefingContext: context }, '', briefingPath(savedOnly ? 'saved' : 'reports', context));
     }
-  }, [periodScope.type, period?.start, mode, readingSource, loading, savedOnly, onNavigationStateChange]);
+  }, [periodScope.type, period?.start, mode, readingSource, loading, savedOnly, dailyReader, onNavigationStateChange]);
   const closeSource = useCallback(() => setSelection(null), []);
   const closePreview = useCallback(() => setPreview(false), []);
   const closeEvidence = useCallback(() => setEvidenceSelection(null), []);
@@ -322,15 +328,22 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
     const requestId = ++snapshotRequestRef.current;
     const current = () => isCurrentOwner(userId) && requestId === snapshotRequestRef.current && scopeRef.current.type === requested.type && scopeRef.current.start === requested.start;
     try {
-      const data = payload(await briefingReportsApi.modes({ period_type: requested.type, ...(requested.start ? { period_start: requested.start } : {}) }));
+      const data = payload(await briefingReportsApi.modes(periodParams({ ...requested, start: requested.start || period?.start })));
       if (current()) setSnapshot(data);
       return data;
     } catch (error) {
       if (current()) throw error;
       return null;
     }
-  }, [userId, isCurrentOwner]);
+  }, [userId, isCurrentOwner, period?.start]);
   const readEpisode = sourceId => { if (!readingSource) readingScrollRef.current = viewRef.current?.scrollTop || 0; setReadingSource(sourceId); setReadingError(''); };
+  const focusEditionItem = useCallback(id => {
+    const card = [...(viewRef.current?.querySelectorAll('[data-item-id]') || [])].find(item => item.dataset.itemId === id);
+    if (!card) return false;
+    card.focus({ preventScroll: true });
+    card.scrollIntoView({ block: 'start' });
+    return true;
+  }, []);
   useLayoutEffect(() => { viewRef.current?.scrollTo({ top: readingSource ? 0 : readingScrollRef.current }); }, [readingSource]);
   useLayoutEffect(() => {
     if (loading || !pendingRestoreRef.current || (readingSource && (readingLoading || !readings[readingSource]))) return;
@@ -349,6 +362,9 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
   }, [loading, readingSource, readingLoading, readings, report?.id, visibleCount, filteredItems]);
   // 列表内容变化时回到首批,滚动接近底部时按批续载
   useEffect(() => { setVisibleCount(INITIAL_CARDS); }, [report?.id, mode, layout]);
+  useLayoutEffect(() => {
+    if (editionTarget.current && report && focusEditionItem(editionTarget.current)) editionTarget.current = null;
+  }, [effectiveMode, report, visibleCount, focusEditionItem]);
   useEffect(() => {
     const el = sentinelRef.current;
     if (!el) return undefined;
@@ -371,13 +387,12 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
     const restore = navigation?.restore ? navigation : null;
     const query = new URLSearchParams(window.location.search);
     const queryType = query.get('period_type');
-    const queryStart = query.get('period_start');
-    const validQuery = ['week', 'month'].includes(queryType) && /^\d{4}-\d{2}-\d{2}$/.test(queryStart || '') && Number.isFinite(Date.parse(queryStart)) && new Date(queryStart).toISOString().slice(0, 10) === queryStart;
+    const validQuery = ['day', 'week', 'month'].includes(queryType);
     if (restore || query.has('mode')) setMode((restore || routeContext).mode);
     setReadingSource((restore || routeContext).readingSource || null);
     readingScrollRef.current = restore?.reportScrollTop || 0;
     pendingRestoreRef.current = restore?.scroll || (window.history.state?.briefingContext?.owner === userId ? window.history.state.briefingContext.scroll : null);
-    setPeriodScope(restore ? { owner: userId, type: restore.periodType, start: restore.periodStart } : validQuery ? { owner: userId, type: queryType, start: queryStart } : { owner: userId, type: savedPeriod?.type === 'month' ? 'month' : 'week', start: savedPeriod?.start || null });
+    setPeriodScope(restore ? { owner: userId, type: restore.periodType, start: restore.periodStart } : validQuery ? { owner: userId, type: queryType, start: routeContext.periodStart } : { owner: userId, type: savedPeriod?.type === 'month' ? 'month' : 'week', start: savedPeriod?.start || null });
     setInterests([{ label: 'AI', enabled: true }, { label: 'LLM', enabled: true }]);
     setTaskState({ owner: userId, jobs: {} });
     setSavedQuotes([]); setFavoriteReadingSources(null); setFavoriteMode('');
@@ -391,21 +406,19 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
       pendingRestoreRef.current = navigation.scroll;
     } else { setReadingSource(navigation.readingSource || null); viewRef.current?.scrollTo({ top: 0 }); }
     if (MODES.some(item => item.id === navigation.mode)) setMode(navigation.mode);
-    if (['week', 'month'].includes(navigation.periodType)) {
+    if (['day', 'week', 'month'].includes(navigation.periodType)) {
       const start = navigation.periodStart || null;
-      if (periodScope.owner === userId && periodScope.type === navigation.periodType && (!start || periodScope.start === start)) {
-        reload().catch(err => setError(err.message || t("ui.couldNotLoadTheBriefing")));
-      }
-      setPeriodScope(current => current.type === navigation.periodType && (!start || current.start === start)
+      setPeriodScope(current => current.type === navigation.periodType && current.start === start
         ? current : { owner: userId, type: navigation.periodType, start });
     }
   }, [navigation]);
   useEffect(() => {
-    if (periodScope.owner !== userId) return;
+    if (periodScope.owner !== userId || periodScope.type === 'day') return;
     let active = true;
     const requestId = ++snapshotRequestRef.current;
+    editionTarget.current = null;
     setLoading(true); setError(''); setProgress(null); setPollError(''); setMaterialsOpen(false); setSelection(null); setEvidenceSelection(null); setPreview(false);
-    briefingReportsApi.modes({ period_type: periodScope.type, ...(periodScope.start ? { period_start: periodScope.start } : {}) }).then(async response => {
+    briefingReportsApi.modes(periodParams(periodScope)).then(async response => {
       if (!active || requestId !== snapshotRequestRef.current) return;
       const data = payload(response);
       setSnapshot(data);
@@ -419,7 +432,7 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
       }
     }).catch(err => { if (active && requestId === snapshotRequestRef.current) { setSnapshot(null); setError(err.message || t("ui.couldNotLoadTheBriefing")); } }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [periodScope.owner, periodScope.type, periodScope.start, storagePrefix]);
+  }, [periodScope.owner, periodScope.type, periodScope.start, storagePrefix, dailyReader]);
   useEffect(() => {
     let active = true;
     setLayoutLoading(true); setLayoutSaving(false); setLayoutError('');
@@ -486,11 +499,6 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
     }
   }, [task, observedTask, taskError, reload, periodKey, updateTask]);
 
-  // 顶部需要展示"生成于/是否需要重置"，所以从当前模式的报告里取出元信息
-  const reportMeta = report ? {
-    generated_at: report.generated_at,
-    stale: report.matches_current_selection === false || Boolean(report.analysis?.partial),
-  } : null;
   const generate = async (kind, target) => {
     const owner = userId;
     const key = periodKey;
@@ -580,25 +588,43 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
   const excerptProps = { canFavorite, savingFavorite: Boolean(savingFavorite), sources, feeds, onRead: readEpisode, onListen, onSource: setSelection, savedQuotes, onToggleQuote: toggleQuote, onCopy: copyQuote, onEvidence: item => setEvidenceSelection({ ...evidenceGallery(item, allItems), sources }) };
   const readingData = readingSource ? readings[readingSource] || { source: sources.find(source => source.id === readingSource) } : null;
 
-  return <div ref={viewRef} onScroll={publishContext} className={`briefing-reports-view custom-scrollbar ${hasPlayer ? 'br-has-player' : ''}`}>
-    <link rel="stylesheet" href="/api/briefing-reports/reading-theme.css" />
-    <header className="br-page-header"><div className="br-page-heading"><button className="br-menu-button" onClick={onOpenMenu} aria-label={t("ui.openMenu")}><Menu size={20} /></button>{readingSource && section !== 'settings' ? <button className="br-back-button" onClick={() => setReadingSource(null)}><ArrowLeft size={17} />{t("ui.backToBriefing")}</button> : <div><h1>{section === 'settings' ? t("ui.briefingSettings") : savedOnly ? t("ui.savedBriefingItems") : t("ui.aIBriefing")}</h1><p>{section === 'settings' ? t("ui.interestsAutomaticGenerationAndReadingStyle") : loading ? t("ui.loadingBriefing") : period ? savedOnly ? t("ui.savedContentAndOriginalSourcesAcrossPeriods") : `${formatPeriodLabel(period, i18n.resolvedLanguage)}${period.is_current ? t("ui.periodInProgress") : ''}` : t("ui.readEpisodesBasedOnYourInterests")}</p></div>}</div></header>
-    <main className="br-main">
+  function switchPeriod(type) { onSectionChange('reports', { periodType: type, periodStart: null }); }
+  if (dailyReader) return <DailyReportsView
+    key={periodScope.start || 'latest'}
+    date={periodScope.start} revision={dailyRevision} userId={userId} canGenerate={currentUser?.role === 'admin'}
+    restoration={navigation?.restore ? navigation.scroll : null}
+    onContext={onNavigationStateChange} onDate={date => onSectionChange('reports', { periodType: 'day', periodStart: date })}
+    onPeriodType={switchPeriod} onOpenAsk={onOpenAsk} onOpenMenu={onOpenMenu}
+    onOpenEpisode={onOpenEpisode} onListen={onDailyListen}
+  />;
 
-      {section !== 'settings' && !savedOnly && !readingSource && <>
-        <BriefingPeriodBar period={period} periods={snapshot?.periods || []} periodType={periodScope.type} loading={loading} onPeriodType={type => setPeriodScope({ owner: userId, type, start: null })} onPeriod={item => setPeriodScope({ owner: userId, type: periodScope.type, start: item.start })} onMaterials={() => setMaterialsOpen(true)} onCurrent={() => setPeriodScope({ owner: userId, type: periodScope.type, start: currentPeriodStart(periodScope.type) })} />
-        <div className="br-mobile-controls"><label>{t("ui.contentSection")}<select aria-label={t("ui.chooseBriefingSection")} value={mode} onChange={event => { setMode(event.target.value); viewRef.current?.scrollTo({ top: 0 }); }}>{modes.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label></div>
-        <div className="br-toolbar br-modes-toolbar"><nav className="br-content-tabs" aria-label={t("ui.fiveContentSections")}>{modes.map(item => <button key={item.id} className={mode === item.id ? 'is-active' : ''} aria-pressed={mode === item.id} onClick={() => { setMode(item.id); viewRef.current?.scrollTo({ top: 0 }); }}>{item.name}</button>)}</nav><div className="br-toolbar-actions">
+  const openEditionItem = (targetMode, id) => {
+    if (effectiveMode === targetMode && focusEditionItem(id)) return;
+    editionTarget.current = id;
+    setMode(targetMode);
+    const index = itemsIn(editionReports[targetMode]).findIndex(item => item.id === id);
+    setVisibleCount(count => Math.max(count, index + 1));
+  };
+
+  return <div ref={viewRef} onScroll={publishContext} className={`briefing-reports-view custom-scrollbar ${editionReader ? 'studio-page period-reader' : ''} ${hasPlayer ? 'br-has-player' : ''}`}>
+    <link rel="stylesheet" href={publicPath('/api/briefing-reports/reading-theme.css')} />
+    {editionReader ? <div className="studio-frame period-reader-frame"><BriefingEditionHeader
+      type={periodScope.type} period={loading ? null : period} periods={snapshot?.periods || []} reports={editionReports} loading={loading}
+      onPeriodType={switchPeriod} onMaterials={() => setMaterialsOpen(true)} onItem={openEditionItem}
+      onAsk={() => onOpenAsk({ scope: 'briefing', periodType: period.type, periodStart: period.start })}
+      onPeriod={start => { viewRef.current?.scrollTo({ top: 0 }); setPeriodScope({ owner: userId, type: periodScope.type, start }); }}
+    /></div> : <header className="br-page-header"><div className="br-page-heading"><button className="br-menu-button" onClick={onOpenMenu} aria-label={t("ui.openMenu")}><Menu size={20} /></button>{readingSource && section !== 'settings' ? <button className="br-back-button" onClick={() => setReadingSource(null)}><ArrowLeft size={17} />{t("ui.backToBriefing")}</button> : <div><h1>{section === 'settings' ? t("ui.briefingSettings") : savedOnly ? t("ui.savedBriefingItems") : t("ui.aIBriefing")}</h1><p>{section === 'settings' ? t("ui.interestsAutomaticGenerationAndReadingStyle") : loading ? t("ui.loadingBriefing") : period ? savedOnly ? t("ui.savedContentAndOriginalSourcesAcrossPeriods") : `${formatPeriodLabel(period, i18n.resolvedLanguage)}${period.is_current ? t("ui.periodInProgress") : ''}` : t("ui.readEpisodesBasedOnYourInterests")}</p></div>}</div></header>}
+    <main className={`br-main ${editionReader ? 'period-reader-main' : ''}`}>
+
+      {editionReader && <BriefingEditionTabs modes={visibleModes} reports={editionReports} active={effectiveMode} onMode={target => { editionTarget.current = null; setMode(target); }} />}
+      <div {...(editionReader ? { id: EDITION_PANEL_ID, role: 'tabpanel', 'aria-labelledby': editionTabId(effectiveMode), tabIndex: 0 } : {})}>
+      {editionReader && report && <div className="period-section-tools">
+        <div aria-live="polite" className="period-section-count"><strong>{t('periodReader.itemCount', { count: filteredItems.length })}</strong>{matchingSourceCount > 0 && <span> · {t('periodReader.sourceCount', { count: matchingSourceCount })}</span>}</div>
+        <div className="period-section-actions">
           <ReadingStyleSelect layout={layout} disabled={layoutLoading || layoutSaving} onChange={changeLayout} />
-          {report && <button className="br-button br-export" onClick={openPreview}>{t("ui.exportPDF")}</button>}
-        </div></div>
-        {reportMeta && <div className="br-report-meta-bar">
-          <span>{t("ui.generatedOn")} {dateText(reportMeta.generated_at)}</span>
-          {reportMeta.stale && <span className="br-report-stale">{t("ui.reportOutdated")}</span>}
-          <button className="br-text-button" disabled={working || !canFavorite} onClick={() => generate('modes', 'all')}>{t("ui.resetAllFive")}</button>
-        </div>}
-        {report && <div className="br-filter-result" aria-live="polite"><span>{filteredItems.length} {t("ui.items")} {matchingSourceCount} {t("ui.episodes3")}</span></div>}
-      </>}
+          <button type="button" className="br-button br-export" onClick={openPreview}>{t('ui.exportPDF')}</button>
+        </div>
+      </div>}
       {layoutError && <div className="br-notice br-notice-error" role="alert"><AlertCircle size={17} /><span>{localizeUiMessage(layoutError, t)}</span><button className="br-icon-button" onClick={() => setLayoutError('')} aria-label={t("ui.dismissReadingStyleNotice")}><X size={16} /></button></div>}
       {error && <div className="br-notice br-notice-error" role="alert"><AlertCircle size={17} /><span>{localizeUiMessage(error, t)}</span><button className="br-text-button" onClick={() => { setError(''); reload().catch(err => setError(err.message || t("ui.reloadFailed"))); }}>{t("ui.reload2")}</button><button className="br-icon-button" onClick={() => setError('')} aria-label={t("ui.dismissNotice")}><X size={16} /></button></div>}
       {!savedOnly && !readingSource && !report && snapshot?.episode_analysis?.completed_episodes > 0 && <div className="br-notice" role="status"><span>{t("ui.available")} {snapshot.episode_analysis.completed_episodes} {t("ui.fullTranscriptAnalysesReusableInWeeklyAnd")}</span></div>}
@@ -608,7 +634,7 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
         <section className={`br-quote-layout br-layout-${layout}`} aria-label={t("ui.savedBriefingItemsAcrossPeriods")}><ExcerptItems layout={layout}>{favorites.data.map(favorite => <Excerpt key={favorite.item_id} {...excerptProps} provenance={`${formatPeriodLabel(favorite.report.period, i18n.resolvedLanguage)} · ${MODES.find(mode => mode.id === favorite.report.mode)?.name || favorite.report.title}`} card={favorite.item} sources={favorite.report.sources || []} savedQuotes={[favorite.item_id]} onToggleQuote={() => toggleQuote(favorite.item_id, favorite.report_id, true)} onRead={sourceId => { setFavoriteReadingSources(favorite.report.sources || []); readEpisode(sourceId); }} onEvidence={item => setEvidenceSelection({ ...evidenceGallery(item, itemsIn(favorite.report)), sources: favorite.report.sources || [] })} />)}</ExcerptItems></section>
         {!favorites.loading && !favorites.error && !favorites.data.length && <div className="br-empty"><h2>{t("ui.noSavedItemsYet")}</h2><p>{t("ui.clickTheHeartWhileReadingToSave")}</p><button className="br-button" onClick={() => onSectionChange('reports')}>{t("ui.readBriefing")}</button></div>}
         <ListPagination list={favorites} />
-      </> : loading ? <div className="br-loading"><Loader2 size={20} className="br-spinning" />{t("ui.loadingSavedBriefing")}</div> : !report ? <div className="br-empty"><h2>{!period?.total_count ? t("ui.noEpisodesInThisPeriod") : !hasMaterials ? t("ui.noTranscriptsToAnalyzeInThisPeriod") : t("ui.noValueGeneratedForThisPeriodYet", { value1: info.name })}</h2><p>{!period?.total_count ? t("ui.browseAnotherWeekOrMonth") : !hasMaterials ? t("ui.onceTranscriptsAreAvailableAnalyzeEachEpisode") : t("ui.valueScreenTitlesByInterestsAnalyzeEach", { value1: formatPeriodLabel(period, i18n.resolvedLanguage), value2: info.name })}</p>{hasMaterials && <><button className="br-button br-button-primary" disabled={working || !canFavorite} onClick={() => generate('modes', mode)}>{t("ui.generateThisSection")}</button><button className="br-button br-generate-all" disabled={working || !canFavorite} onClick={() => generate('modes', 'all')}>{t("ui.generateAllFiveSections")}</button></>}</div> : <>
+      </> : loading ? <div className="br-loading"><Loader2 size={20} className="br-spinning" />{t("ui.loadingSavedBriefing")}</div> : !report ? <div className="br-empty"><h2>{!period?.total_count ? t("ui.noEpisodesInThisPeriod") : !hasMaterials ? t("ui.noTranscriptsToAnalyzeInThisPeriod") : t("ui.noValueGeneratedForThisPeriodYet", { value1: info.name })}</h2><p>{!period?.total_count ? t("ui.browseAnotherWeekOrMonth") : !hasMaterials ? t("ui.onceTranscriptsAreAvailableAnalyzeEachEpisode") : t("ui.valueScreenTitlesByInterestsAnalyzeEach", { value1: formatPeriodLabel(period, i18n.resolvedLanguage), value2: info.name })}</p>{hasMaterials && <><button className="br-button br-button-primary" disabled={working || !canFavorite} onClick={() => generate('modes', effectiveMode)}>{t("ui.generateThisSection")}</button><button className="br-button br-generate-all" disabled={working || !canFavorite} onClick={() => generate('modes', 'all')}>{t("ui.generateAllFiveSections")}</button></>}</div> : <>
         {!['paper', 'newspaper'].includes(layout) && <header className="br-mode-intro"><h2>{info.name}</h2>{info.description && <p>{info.description}</p>}</header>}
         <section className={`br-quote-layout br-layout-${layout}`} aria-label={t("ui.valueValueLayout", { value1: info.name, value2: LAYOUTS.find(item => item.id === layout).name })}>
           {['paper', 'newspaper'].includes(layout) && <header className="br-paper-heading"><div><span>{t("ui.podMasterAIBriefing")}</span><h2>{info.name}</h2></div><span>{formatPeriodLabel(period, i18n.resolvedLanguage) || dateText(report.generated_at)}</span></header>}
@@ -627,14 +653,19 @@ export default function BriefingReportsView({ currentUser, feeds = [], onOpenEpi
               </span>
             </button>}
           </span>
-          {hasUnfinishedAnalysis && <button className="br-text-button" disabled={working || !canFavorite} onClick={() => generate('modes', mode)}>{t("ui.resumeUnfinishedAnalysis")}</button>}
+          <div className="period-section-actions">
+            {hasUnfinishedAnalysis && <button className="br-text-button" disabled={working || !canFavorite} onClick={() => generate('modes', effectiveMode)}>{t("ui.resumeUnfinishedAnalysis")}</button>}
+            {canFavorite && <button className="br-text-button" disabled={working} onClick={() => generate('modes', 'all')}>{t("ui.resetAllFive")}</button>}
+          </div>
         </footer>
       </>)}
+      </div>
     </main>
     {evidenceSelection && <BriefingQuotePopover selection={evidenceSelection} sources={evidenceSelection.sources || sources} onClose={closeEvidence} onRead={readEpisode} onListen={onListen} onSource={setSelection} />}
-    {materialsOpen && snapshot && <MaterialsDialog snapshot={snapshot} feeds={feeds} layout={materialsLayout} onClose={closeMaterials} onRead={readEpisode} onOpenEpisode={onOpenEpisode} excludedEpisodeIds={exclusions.episodes} excludedFeedIds={exclusions.feeds} onExclude={excludeMaterial} onRestore={restoreMaterial} />}
+    {materialsOpen && snapshot && <MaterialsDialog snapshot={snapshot} feeds={feeds} layout={materialsLayout} onClose={closeMaterials} onRead={readEpisode} onOpenEpisode={onOpenEpisode} excludedEpisodeIds={exclusions.episodes} excludedFeedIds={exclusions.feeds} onExclude={excludeMaterial} onRestore={restoreMaterial} onRefresh={() => reload()} />}
     {selection && <SourceDrawer selection={selection} onClose={closeSource} onOpenEpisode={onOpenEpisode} onListen={onListen} />}
     {preview && report && <PdfPreview report={report} density={pdfDensity} onDensityChange={setPdfDensity} style={pdfStyle} onStyleChange={setPdfStyle} pages={pages} onPagesChange={setPages} onClose={closePreview} onDownload={download} downloading={downloading} exportError={localizeUiMessage(exportError, t)} />}
     {toast && <div className="br-toast" role="status"><Check size={16} />{localizeUiMessage(toast, t)}</div>}
   </div>;
 }
+import { publicPath, appPath } from '../../utils/publicPath';

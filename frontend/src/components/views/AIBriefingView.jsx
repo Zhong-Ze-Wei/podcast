@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Sparkles, TrendingUp, Lightbulb, BookOpen, Play, ChevronRight, Target, Zap, RefreshCw, Download, AlertCircle } from 'lucide-react';
 import { insightsApi } from '../../services/api';
 import { settingsApi } from '../../services/api';
+import { searchApi } from '../../services/api';
 
 /**
  * AIBriefingView - AI每日简报视图
@@ -31,6 +32,24 @@ const AIBriefingView = ({ onEpisodeClick, onPlay }) => {
   const [strategy, setStrategy] = useState('summary');
   const [days, setDays] = useState(7);
   const [stats, setStats] = useState(null);
+  // AI-native：直接问播客库（用已转录文稿作答并给出处）
+  const [askText, setAskText] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [askResult, setAskResult] = useState(null);
+  const [askError, setAskError] = useState(null);
+  const askLibrary = async () => {
+    const q = askText.trim();
+    if (!q) return;
+    setAsking(true); setAskError(null); setAskResult(null);
+    try {
+      const res = await searchApi.ask(q);
+      setAskResult(res.data || res);
+    } catch (e) {
+      setAskError(e?.response?.data?.message || e?.message || '问答失败');
+    } finally {
+      setAsking(false);
+    }
+  };
   // 滑块只改 days 并实时预览数量，不自动触发生成；生成时读最新值
   const daysRef = useRef(7);
   daysRef.current = days;
@@ -120,6 +139,50 @@ const AIBriefingView = ({ onEpisodeClick, onPlay }) => {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-black">
+      {/* AI-native：问你的播客库（检索 + 文稿作答） */}
+      <div className="border-b border-zinc-900 bg-gradient-to-b from-indigo-950/30 to-black px-4 md:px-8 py-5 shrink-0">
+        <div className="max-w-4xl mx-auto">
+          <div className="flex items-center justify-between gap-3 mb-2">
+            <div className="flex items-center gap-2 text-zinc-200">
+              <Sparkles className="w-5 h-5 text-indigo-400" />
+              <h2 className="text-base font-semibold">问你的播客库</h2>
+              <span className="text-xs text-zinc-500">用所有已转录的文稿回答，并标出处</span>
+            </div>
+            <a href="/daily.html" target="_blank" rel="noopener" className="text-xs text-indigo-300 hover:text-indigo-200 shrink-0">打开日报 beta ↗</a>
+          </div>
+          <div className="flex gap-2">
+            <input
+              value={askText}
+              onChange={e => setAskText(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter') askLibrary(); }}
+              placeholder="例如：最近谁聊过英伟达的供应链？/ 关于融资有哪些观点？"
+              className="flex-1 rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-2.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+            />
+            <button
+              onClick={askLibrary}
+              disabled={asking || !askText.trim()}
+              className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-500 disabled:opacity-50 shrink-0"
+            >
+              {asking ? '思考中…' : '提问'}
+            </button>
+          </div>
+          {askError && <p className="mt-2 text-xs text-red-400">{askError}</p>}
+          {askResult && (
+            <div className="mt-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+              <p className="whitespace-pre-wrap text-sm leading-relaxed text-zinc-200">{askResult.answer}</p>
+              {(askResult.citations || []).length > 0 && (
+                <div className="mt-3 space-y-1 border-t border-zinc-800 pt-3">
+                  {(askResult.citations || []).map(c => (
+                    <div key={c.index} className="text-xs text-zinc-400">
+                      <span className="text-indigo-400">[{c.index}]</span> {c.title}{c.feed ? ` · ${c.feed}` : ''}{c.seconds != null ? ` @${Math.floor(c.seconds / 60)}:${String(c.seconds % 60).padStart(2, '0')}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
       {/* 策略 tab */}
       <div className="border-b border-zinc-900 bg-zinc-950/70 px-4 md:px-8 pt-5 shrink-0">
         <div className="max-w-4xl mx-auto">

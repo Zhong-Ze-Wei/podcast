@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PodMaster · 发现日报</title>
+  <script>
+    const destination = new URL('./briefing', window.location.href);
+    const previous = new URLSearchParams(window.location.search);
+    const date = previous.get('date') || previous.get('period_start');
+    destination.searchParams.set('period_type', 'day');
+    if (date) destination.searchParams.set('period_start', date);
+    window.location.replace(destination.href);
+  </script>
+</head>
+<body><a href="./briefing?period_type=day">打开日报 · Open the daily report</a></body>
+</html>

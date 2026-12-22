@@ -2,10 +2,13 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import LlmConfigPanel from './LlmConfigPanel';
 import PromptTemplatesPanel from './PromptTemplatesPanel';
+import SpeakerResolutionPanel from './SpeakerResolutionPanel';
+import TranscribePanel from './TranscribePanel';
 
 /**
  * AI 与提示词标签：模型连接是低频配置，提示词是重型编辑器，
- * 两者都保留各自的保存按钮，用页内分段切换而不是并列成两个一级标签。
+ * 说话人解析与批量转写是 local_spk/local ASR 的后处理开关，
+ * 各自保留保存按钮，用页内分段切换而不是并列成一级标签。
  */
 export default function AiSettingsPanel() {
   const { t } = useTranslation();
@@ -13,6 +16,8 @@ export default function AiSettingsPanel() {
   const segments = [
     { id: 'providers', label: t('settings.ai.segmentProviders') },
     { id: 'templates', label: t('settings.ai.segmentTemplates') },
+    { id: 'speakers', label: t('settings.ai.segmentSpeakers') },
+    { id: 'transcribe', label: t('settings.ai.segmentTranscribe') },
   ];
 
   return (
@@ -35,7 +40,10 @@ export default function AiSettingsPanel() {
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {section === 'providers' ? <LlmConfigPanel /> : <PromptTemplatesPanel />}
+        {section === 'providers' && <LlmConfigPanel />}
+        {section === 'templates' && <PromptTemplatesPanel />}
+        {section === 'speakers' && <SpeakerResolutionPanel />}
+        {section === 'transcribe' && <TranscribePanel />}
       </div>
     </div>
   );

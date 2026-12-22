@@ -21,6 +21,14 @@ class SettingModel:
     KEY_LLM_DEFAULT_MODEL = "llm_default_model_id"  # Default model id
     KEY_LLM_TASK_ROUTES = "llm_task_routes"  # AI任务到配置ID的路由
     KEY_TAVILY_CONFIG = "tavily_config"  # Tavily配置
+    KEY_SPEAKER_RESOLUTION = "speaker_resolution"  # local_spk 转录后的说话人真名解析
+    KEY_AUDIO_CACHE = "audio_cache"  # 音频缓存上限（GB）
+
+    SPEAKER_RESOLUTION_DEFAULT = {
+        "enabled": True,           # local_spk 转录完成后自动解析说话人真名
+        "search_fallback": True,   # 置信度不足时用免费搜索(DuckDuckGo)兜底
+        "confidence_threshold": 0.7,  # 低于该置信度触发搜索兜底
+    }
 
     LLM_TASKS = ("summary", "transcript_normalize", "briefing")
     API_FORMAT_OPENAI = "openai_compatible"
@@ -468,6 +476,55 @@ class SettingModel:
             self.set(self.KEY_TAVILY_CONFIG, config)
 
         return config
+
+    def get_speaker_resolution(self):
+        """获取说话人解析配置（缺省键自动补全）"""
+        config = dict(self.SPEAKER_RESOLUTION_DEFAULT)
+        stored = self.get(self.KEY_SPEAKER_RESOLUTION, None)
+        if isinstance(stored, dict):
+            for key in config:
+                if key in stored:
+                    config[key] = stored[key]
+        return config
+
+    def get_audio_cache(self):
+        """音频缓存配置（max_gb，0 = 不限制）"""
+        config = self.get(self.KEY_AUDIO_CACHE, None)
+        if not isinstance(config, dict):
+            config = {"max_gb": 20.0}
+        try:
+            config["max_gb"] = max(0.0, float(config.get("max_gb", 20.0)))
+        except (TypeError, ValueError):
+            config["max_gb"] = 20.0
+        return config
+
+    def save_audio_cache(self, config):
+        """保存音频缓存配置"""
+        if not isinstance(config, dict):
+            raise ValueError("Config must be a dictionary")
+        max_gb = max(0.0, float(config.get("max_gb", 20.0)))
+        saved = {"max_gb": round(min(max_gb, 500.0), 1)}
+        self.set(self.KEY_AUDIO_CACHE, saved)
+        return saved
+
+    def save_speaker_resolution(self, config):
+        """保存说话人解析配置"""
+        if not isinstance(config, dict):
+            raise ValueError("Config must be a dictionary")
+        merged = self.get_speaker_resolution()
+        merged.update({
+            key: config[key] for key in self.SPEAKER_RESOLUTION_DEFAULT if key in config
+        })
+        threshold = merged.get("confidence_threshold")
+        try:
+            threshold = float(threshold)
+        except (TypeError, ValueError):
+            threshold = self.SPEAKER_RESOLUTION_DEFAULT["confidence_threshold"]
+        merged["confidence_threshold"] = min(0.95, max(0.3, threshold))
+        merged["enabled"] = bool(merged.get("enabled"))
+        merged["search_fallback"] = bool(merged.get("search_fallback"))
+        self.set(self.KEY_SPEAKER_RESOLUTION, merged)
+        return merged
 
     def save_tavily_config(self, config):
         """保存Tavily配置"""

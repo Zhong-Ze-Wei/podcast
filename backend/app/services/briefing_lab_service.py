@@ -356,9 +356,9 @@ class BriefingLabService:
                 config = settings.get(SettingModel.KEY_TAVILY_CONFIG, SettingModel.get_default_tavily_config())
         keys = config.get("api_keys", [])
         if config.get("enabled") and keys:
-            from tavily import TavilyClient
-            response = TavilyClient(api_key=keys[0]).search(query=focus, search_depth=config.get("search_depth", "advanced"), max_results=min(config.get("max_results", 5), 8), include_raw_content=False, include_domains=config.get("include_domains", []), exclude_domains=config.get("exclude_domains", []))
-            return [{"id": f"W{index:02d}", "title": item["title"], "url": item["url"], "published_at": item.get("published_date"), "accessed_at": now_iso(), "snippet": item["content"][:1200], "text": item["content"][:1800], "relation": "围绕本次问题实时搜索；搜索摘录，未取得全文"} for index, item in enumerate(response["results"], 1)], "live_search"
+            from .web_search import search_web
+            results = search_web(focus, config, limit=min(config.get('max_results', 5), 8))
+            return [{"id": f"W{index:02d}", "title": item["title"], "url": item["url"], "published_at": item.get("published_date"), "accessed_at": now_iso(), "snippet": item["content"][:1200], "text": item["content"][:1800], "relation": "围绕本次问题实时搜索；搜索摘录，未取得全文"} for index, item in enumerate(results, 1)], "live_search"
         path = self.root / "web-context.json"
         return (read_json(path)["sources"], "saved_primary_source_notes") if path.exists() else ([], "unavailable")
 

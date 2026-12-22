@@ -88,10 +88,20 @@ def create_app():
 
     start_auto_reporter(app)
 
+    # 日报：每天 00:00（香港时间）后自动生成前一天的三个版本
+    from .services.daily_report_service import start_daily_report_scheduler
+
+    start_daily_report_scheduler(app)
+
     # 全局字幕抓取队列：单通道 + 可调节流，新剧集插队，历史积压按时间顺序消化
     from .services.transcript_queue_service import start_transcript_queue
 
     start_transcript_queue(app.db, task_queue)
+
+    # 批量转录台账：启动后补跑上次中断的批次（任务队列本身不持久化）
+    from .services.transcription_job_service import start_resumer
+
+    start_resumer(app)
 
     # 注册蓝图
     register_media_routes(app)
@@ -105,6 +115,11 @@ def create_app():
 
 def ensure_indexes(db):
     """确保数据库索引"""
+    db.episodes.create_index([("updated_at", -1), ("_id", -1)])
+    db.feeds.create_index([("updated_at", -1), ("_id", -1)])
+    db.transcripts.create_index([("updated_at", -1), ("_id", -1)])
+    db.daily_reports.create_index([("updated_at", -1), ("_id", -1)])
+
     # users索引
     db.users.create_index("email", unique=True)
     db.users.create_index("role")
@@ -182,6 +197,8 @@ def ensure_indexes(db):
     # tasks索引
     db.tasks.create_index("task_id", unique=True)
     db.tasks.create_index("owner_id")
+    db.tasks.create_index([('executor', 1), ('status', 1), ('created_at', 1)])
+    db.asr_workers.create_index('name', unique=True)
     db.tasks.create_index("status")
     db.tasks.create_index("episode_id")
     db.tasks.create_index("created_at")
@@ -237,13 +254,16 @@ def register_blueprints(app):
     from .api.insights import insights_bp
     from .api.briefing_lab import briefing_lab_bp
     from .api.briefing_reports import briefing_reports_bp
+    from .api.daily_reports import daily_reports_bp
     from .api.auth import auth_bp
     from .api.admin import admin_bp
     from .api.video_import import video_import_bp
+    from .api.asr_worker import asr_worker_bp
 
     prefix = app.config.get("API_PREFIX", "/api")
 
     app.register_blueprint(auth_bp, url_prefix=f"{prefix}/auth")
+    app.register_blueprint(asr_worker_bp, url_prefix=f"{prefix}/asr-worker")
     app.register_blueprint(admin_bp, url_prefix=f"{prefix}/admin")
     app.register_blueprint(feeds_bp, url_prefix=f"{prefix}/feeds")
     app.register_blueprint(episodes_bp, url_prefix=f"{prefix}/episodes")
@@ -256,6 +276,7 @@ def register_blueprints(app):
     app.register_blueprint(insights_bp, url_prefix=f"{prefix}/insights")
     app.register_blueprint(briefing_lab_bp, url_prefix=f"{prefix}/briefing-lab")
     app.register_blueprint(briefing_reports_bp, url_prefix=f"{prefix}/briefing-reports")
+    app.register_blueprint(daily_reports_bp, url_prefix=f"{prefix}")
     app.register_blueprint(video_import_bp, url_prefix=f"{prefix}/video-import")
 
 

@@ -4,6 +4,7 @@ from datetime import datetime
 import uuid
 
 from app.services.briefing_modes_service import BriefingModesService
+from tests.auth_helpers import add_user, auth_headers, make_auth_app
 from tests.test_briefing_scope import scope_service, add_episode, TEXT
 
 
@@ -56,3 +57,34 @@ def test_exact_selection_is_preferred_and_otherwise_the_latest_saved_version_is_
     assert modes.snapshot(scope=scope)["reports"]["connections"]["id"] == matching["id"]
     scope["selection_key"] = "changed-again"
     assert modes.snapshot(scope=scope)["reports"]["connections"]["id"] == newest["id"]
+
+
+def test_reader_defaults_to_latest_published_issue_and_keeps_unpublished_dates(tmp_path, monkeypatch):
+    from app.api import briefing_reports
+
+    app = make_auth_app((briefing_reports.briefing_reports_bp, "/api/briefing-reports"))
+    user = add_user(app.db, "archivist@example.com")
+    collector = scope_service(tmp_path, app.db, str(user["_id"]))
+    modes = BriefingModesService(owner_id=collector.owner_id, report_service=collector.report_service)
+    monkeypatch.setattr(briefing_reports, "_scope_service", lambda owner: collector)
+    client = app.test_client()
+    add_episode(collector.db, datetime(2026, 10, 9), "unpublished-october", TEXT)
+    september = collector.collect("month", "2026-09-01")
+    report = publish(modes, september, mode="core")
+    publish(modes, september, mode="quotes")
+    publish(modes, collector.collect("month", "2026-10-01"), owner_id="another-owner")
+    publish(modes, collector.collect("week", "2026-10-05"), mode="core")
+
+    def issue(query):
+        response = client.get(f"/api/briefing-reports/modes?period_type=month&{query}", headers=auth_headers(user))
+        assert response.status_code == 200
+        return response.json["data"]
+
+    latest = issue("prefer_published=1")
+    assert latest["period"]["start"] == "2026-09-01"
+    assert latest["reports"]["core"]["id"] == report["id"]
+    periods = {period["start"]: period["published_modes"] for period in latest["periods"]}
+    assert periods["2026-09-01"] == ["core", "quotes"]
+    assert periods["2026-10-01"] == []
+    assert issue("prefer_published=1&period_start=2026-10-01")["reports"]["core"] is None
+    assert issue("")["period"]["start"] == "2026-10-01"

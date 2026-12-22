@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import {
   LayoutGrid, Plus, Mic2, Briefcase,
   Star, RefreshCw, X, Trash2, MoreVertical, Edit3, Heart, Settings,
-  Sparkles, List, CalendarDays, Clock, Youtube, Tv, Rss
+  Sparkles, List, CalendarDays, Clock, Youtube, Tv, Rss, MessageSquare
 } from 'lucide-react';
 import FeedImage from '../common/FeedImage';
 import useMediaQuery from '../../hooks/useMediaQuery';
@@ -180,10 +180,16 @@ const Sidebar = ({
       {viewMode === 'ai-briefing' ? <>
         <nav className="px-4 mb-4 space-y-1" aria-label={t("ui.aIBriefingNavigation")}>
           {[
+            { id: 'day', label: t("ui.daily"), icon: CalendarDays, section: 'reports', options: { periodType: 'day' }, active: currentView === 'briefing' && briefingState.periodType === 'day' },
             { id: 'week', label: t("ui.weekly"), icon: CalendarDays, section: 'reports', options: { periodType: 'week' }, active: currentView === 'briefing' && briefingState.periodType === 'week' },
             { id: 'month', label: t("ui.monthly"), icon: CalendarDays, section: 'reports', options: { periodType: 'month' }, active: currentView === 'briefing' && briefingState.periodType === 'month' },
             { id: 'saved', label: t("ui.savedBriefingItems"), icon: Heart, section: 'saved', active: currentView === 'briefingSaved' },
                   ].map(item => <button key={item.id} aria-current={item.active ? 'page' : undefined} onClick={() => onBriefingNavigate(item.section, item.options)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-200 ${item.active ? 'bg-zinc-900 text-white shadow-lg shadow-zinc-900/50' : 'text-zinc-400 hover:text-white hover:bg-zinc-900/50'}`}><item.icon size={18} />{item.label}</button>)}
+          <button
+            aria-current={currentView === 'qa' ? 'page' : undefined}
+            onClick={() => { setView('qa'); onClose && onClose(); }}
+            className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm transition-all duration-200 ${currentView === 'qa' ? 'bg-zinc-900 text-white shadow-lg shadow-zinc-900/50' : 'text-zinc-400 hover:text-white hover:bg-zinc-900/50'}`}
+          ><MessageSquare size={18} />{t("qa.navLabel")}</button>
         </nav>
         <div className="flex-1" />
       </> : <>

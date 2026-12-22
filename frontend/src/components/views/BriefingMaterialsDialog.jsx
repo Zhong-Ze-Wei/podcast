@@ -1,7 +1,8 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronLeft, ChevronRight, ExternalLink, FileText, RotateCcw, Search, Sparkles, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronLeft, ChevronRight, ExternalLink, FileText, Loader2, RotateCcw, Search, Sparkles, X } from 'lucide-react';
+import { transcriptsApi } from '../../services/api';
 import './briefing-materials.css';
 
 function plainDescription(html) {
@@ -13,7 +14,7 @@ const EXCLUDE_ZONE_HEIGHT = 96;
 
 function EpisodeCard({ material, feeds, CoverComponent, expanded, onExpand, onRead, onOpenEpisode, dateText, excluded, onDragStart, onDragMove, onDragEnd, dragging, dragActive }) {
   const { t } = useTranslation();
-  const label = key => t(`briefingMaterials.${key}`);
+  const label = (key, options) => t(`briefingMaterials.${key}`, options);
   const contentId = `material-${material.episode_id}`;
   const overview = material.analysis_preview || plainDescription(material.description);
   return <article className={`bm-card${expanded ? ' is-open' : ''}${excluded ? ' is-excluded' : ''}${dragging ? ' is-dragging' : ''}`} data-episode-id={material.episode_id}
@@ -36,15 +37,15 @@ function EpisodeCard({ material, feeds, CoverComponent, expanded, onExpand, onRe
         {expanded && excluded && <p className="bm-screening-reason">{label('excludedByYou')}</p>}
         {expanded && !excluded && material.selected === false && material.relevance_reason && <p className="bm-screening-reason">{material.relevance_reason}</p>}
       </div>
-      <div className="bm-status"><span><FileText size={12} />{label(material.has_transcript ? 'transcript' : 'noTranscript')}</span>{excluded ? <span className="is-excluded-tag">{label('excludedByYou')}</span> : material.analysis_status === 'completed' ? <span className="is-complete"><Check size={12} />{label('analyzed')}</span> : material.selected === true && <span className="is-complete">{label('included')}</span>}</div>
+      <div className="bm-status"><span><FileText size={12} />{label(material.has_transcript ? 'transcript' : 'noTranscript')}</span>{!material.has_transcript && material._batch?.active && <span className="is-transcribing"><Loader2 size={12} className="bm-spinning" />{label('transcribingProgress', { percent: material._batch.progress || 0 })}</span>}{!material.has_transcript && material._batch?.failed && <span className="is-fill-failed">{label('fillFailedShort')}</span>}{excluded ? <span className="is-excluded-tag">{label('excludedByYou')}</span> : material.analysis_status === 'completed' ? <span className="is-complete"><Check size={12} />{label('analyzed')}</span> : material.selected === true && <span className="is-complete">{label('included')}</span>}</div>
       <div className="bm-card-actions">{material.has_transcript && material.source_id && <button className="bm-analysis" onClick={() => onRead(material.source_id)}><Sparkles size={13} />{label(material.analysis_status === 'completed' ? 'readAnalysis' : 'episodeAnalysis')}</button>}<button className="bm-open-episode" onClick={() => onOpenEpisode(material.episode_id)}>{label('openEpisode')}<ExternalLink size={12} /></button></div>
     </div>
   </article>;
 }
 
-export default function BriefingMaterialsDialog({ snapshot, feeds, layout = 'gallery', dialogRef, CoverComponent, periodLabel, onClose, onRead, onOpenEpisode, excludedEpisodeIds = [], excludedFeedIds = [], onExclude = () => {}, onRestore = () => {} }) {
+export default function BriefingMaterialsDialog({ snapshot, feeds, layout = 'gallery', dialogRef, CoverComponent, periodLabel, onClose, onRead, onOpenEpisode, excludedEpisodeIds = [], excludedFeedIds = [], onExclude = () => {}, onRestore = () => {}, onRefresh = () => {} }) {
   const { t, i18n } = useTranslation();
-  const label = key => t(`briefingMaterials.${key}`);
+  const label = (key, options) => t(`briefingMaterials.${key}`, options);
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState(null);
   const [activeIndex, setActiveIndex] = useState(0);
@@ -60,12 +61,93 @@ export default function BriefingMaterialsDialog({ snapshot, feeds, layout = 'gal
   const dateText = value => value ? new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', timeZone: 'Asia/Hong_Kong' }).format(new Date(value)) : '';
   const materials = snapshot.materials || [];
   const search = query.trim().toLocaleLowerCase();
-  const episodes = materials.filter(material => !search || `${material.title} ${material.feed}`.toLocaleLowerCase().includes(search));
-  const index = Math.min(activeIndex, Math.max(0, episodes.length - 1));
   const excludedEpisodes = useMemo(() => new Set(excludedEpisodeIds), [excludedEpisodeIds]);
   const excludedFeeds = useMemo(() => new Set(excludedFeedIds), [excludedFeedIds]);
   const isExcluded = material => excludedEpisodes.has(material.episode_id) || (material.feed_id && excludedFeeds.has(material.feed_id));
   const excludedList = materials.filter(isExcluded);
+
+  // 先补齐本期文稿：只转写本期缺文稿且未被排除的剧集，轮询本地 ASR 进度并实时刷新计数
+  const [startingFill, setStartingFill] = useState(false);
+  const [fill, setFill] = useState(null);
+  const [fillCoverage, setFillCoverage] = useState({});
+  const fillDoneRef = useRef(false);
+  const withFill = material => {
+    const cov = fillCoverage[material.episode_id];
+    return cov ? { ...material, has_transcript: material.has_transcript || cov.has_transcript, _batch: cov } : material;
+  };
+  const effectiveMaterials = materials.map(withFill);
+  const episodes = effectiveMaterials.filter(material => !search || `${material.title} ${material.feed}`.toLocaleLowerCase().includes(search));
+  const missingMaterials = materials.filter(material => !material.has_transcript && !fillCoverage[material.episode_id]?.has_transcript && !isExcluded(material));
+  const missingCount = missingMaterials.length;
+  const transcribedCount = effectiveMaterials.filter(material => material.has_transcript).length;
+  const index = Math.min(activeIndex, Math.max(0, episodes.length - 1));
+
+  const startFill = async () => {
+    const ids = missingMaterials.map(material => material.episode_id);
+    if (!ids.length) return;
+    setStartingFill(true);
+    setFill(null);
+    setFillCoverage({});
+    fillDoneRef.current = false;
+    try {
+      const response = await transcriptsApi.batch({ episode_ids: ids, provider: 'local_paraformer', limit: 100 });
+      const data = response?.data || response || {};
+      const submittedIds = data.episode_ids || [];
+      if (!submittedIds.length) {
+        fillDoneRef.current = true;
+        setFill({ ids: [], submitted: 0, missingCount: ids.length, token: Date.now(), done: true, totals: null, error: '' });
+        onRefresh?.();
+      } else {
+        setFill({ ids: submittedIds, submitted: data.submitted || submittedIds.length, missingCount: ids.length, token: Date.now(), done: false, totals: null, error: '' });
+      }
+    } catch (error) {
+      fillDoneRef.current = true;
+      setFill({ ids: [], submitted: 0, missingCount: ids.length, token: Date.now(), done: true, totals: null, error: error?.message || String(error) });
+    } finally {
+      setStartingFill(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!fill?.token || fill.done || !fill.ids?.length) return undefined;
+    const token = fill.token;
+    const ids = fill.ids;
+    let cancelled = false;
+    const tick = async () => {
+      if (fillDoneRef.current) return;
+      try {
+        const response = await transcriptsApi.batchStatus(ids);
+        if (cancelled) return;
+        const data = response?.data || response || {};
+        const next = {};
+        (data.episodes || []).forEach(row => {
+          next[row.episode_id] = {
+            has_transcript: row.has_transcript,
+            active: row.task_status === 'pending' || row.task_status === 'processing',
+            failed: !row.has_transcript && row.task_status === 'failed',
+            progress: row.progress || 0,
+          };
+        });
+        setFillCoverage(previous => ({ ...previous, ...next }));
+        const totals = data.totals || {};
+        setFill(current => current && current.token === token ? { ...current, totals } : current);
+        if ((totals.processing || 0) === 0) {
+          fillDoneRef.current = true;
+          setFill(current => current && current.token === token ? { ...current, done: true } : current);
+          onRefresh?.();
+        }
+      } catch (error) {
+        if (!cancelled) {
+          fillDoneRef.current = true;
+          setFill(current => current && current.token === token ? { ...current, done: true, error: error?.message || String(error) } : current);
+        }
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 3000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [fill?.token]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const move = direction => { setActiveIndex(Math.max(0, Math.min(episodes.length - 1, index + direction))); setExpandedId(null); };
   const jump = nextIndex => { setActiveIndex(nextIndex); setExpandedId(null); };
 
@@ -162,7 +244,24 @@ export default function BriefingMaterialsDialog({ snapshot, feeds, layout = 'gal
   const excludedFeedsList = [...new Map(excludedList.filter(item => item.feed_id && excludedFeeds.has(item.feed_id)).map(item => [item.feed_id, item])).values()];
 
   return createPortal(<div className="br-modal-backdrop bm-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><section className={`bm-modal bm-${layout}`} ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="bm-title">
-    <header className="bm-heading"><div><span className="bm-period">{periodLabel || snapshot.period.label}</span><h2 id="bm-title">{label('title')}</h2><p>{t('briefingMaterials.count', { total: materials.length, transcripts: materials.filter(material => material.has_transcript).length })}{excludedList.length > 0 && <span className="bm-excluded-count"> · {t('briefingMaterials.excludedCount', { count: excludedList.length })}</span>}</p></div><button className="bm-close" aria-label={label('close')} onClick={onClose}><X size={19} /></button></header>
+    <header className="bm-heading"><div><span className="bm-period">{periodLabel || snapshot.period.label}</span><h2 id="bm-title">{label('title')}</h2><p>{t('briefingMaterials.count', { total: materials.length, transcripts: transcribedCount })}{excludedList.length > 0 && <span className="bm-excluded-count"> · {t('briefingMaterials.excludedCount', { count: excludedList.length })}</span>}</p>
+      <div className="bm-fill">
+        {startingFill && <span className="bm-fill-line"><Loader2 size={14} className="bm-spinning" />{label('fillSubmitting')}</span>}
+        {!startingFill && !fill && missingCount > 0 && <button type="button" className="bm-fill-button" onClick={startFill}><FileText size={14} />{label('fillTranscripts', { n: missingCount })}</button>}
+        {fill && !fill.done && <>
+          <span className="bm-fill-line"><Loader2 size={14} className="bm-spinning" />{label('fillProgress', { done: (fill.totals?.with_transcript || 0) + (fill.totals?.failed || 0), total: fill.submitted || fill.ids.length })}</span>
+          <div className="bm-fill-bar"><div style={{ width: `${fill.submitted ? Math.min(100, Math.round((((fill.totals?.with_transcript || 0) + (fill.totals?.failed || 0)) / fill.submitted) * 100)) : 0}%` }} /></div>
+        </>}
+        {fill && fill.done && !fill.error && (() => {
+          const added = fill.totals?.with_transcript || 0;
+          const failed = Math.max(0, (fill.missingCount || 0) - added);
+          return failed
+            ? <span className="bm-fill-line is-warn"><Check size={14} />{label('fillDoneWithFailed', { added, failed })}</span>
+            : <span className="bm-fill-line is-done"><Check size={14} />{label('fillDone', { added })}</span>;
+        })()}
+        {fill && fill.done && fill.error && <span className="bm-fill-line is-error"><AlertCircle size={14} />{label('fillError', { error: fill.error })}</span>}
+      </div>
+    </div><button className="bm-close" aria-label={label('close')} onClick={onClose}><X size={19} /></button></header>
     <div className="bm-toolbar"><label className="bm-search"><Search size={15} /><input type="search" value={query} onChange={event => { setQuery(event.target.value); setActiveIndex(0); setExpandedId(null); }} placeholder={label('search')} aria-label={label('search')} /></label>{query && <span className="bm-search-count" role="status">{t('briefingMaterials.results', { count: episodes.length })}</span>}</div>
     <div className="bm-body custom-scrollbar">{!episodes.length ? <div className="bm-empty">{label(materials.length ? 'noResults' : 'empty')}</div> : layout === 'stack' ? <div className="bm-stack-content">
       <div className="bm-deck" tabIndex={0} aria-label={label('dragHint')} onDragStart={event => event.preventDefault()} onKeyDown={event => { if (event.target.closest('input,.bm-scroll.is-open') || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); move(event.key === 'ArrowLeft' ? -1 : 1); }}

@@ -9,7 +9,7 @@ import os
 
 import requests
 
-from flask import Blueprint, request, current_app, redirect
+from flask import Blueprint, request, current_app, redirect, send_file
 from bson import ObjectId
 from bson.errors import InvalidId
 from datetime import datetime
@@ -18,6 +18,7 @@ from ..models.episode import Episode
 from ..models.feed import Feed
 from ..services.task_queue import task_queue
 from ..services.download_service import DownloadService
+from ..services.audio_storage import local_audio_path
 from ..services.episode_processing_service import EpisodeProcessingService, ProcessingConflict, ProcessingSubmissionFailed
 from ..services.episode_query_service import EpisodeQueryService
 from ..services.ai_control import is_ai_analysis_enabled
@@ -63,6 +64,26 @@ def _local_audio_file_exists(episode):
         return False
 
     return os.path.isfile(candidate)
+
+
+@episodes_bp.get("/library-revision")
+@require_auth
+def library_revision():
+    """Return a small revision for clients watching the shared library."""
+    db = get_db()
+    revision = {}
+    for name in ("episodes", "feeds", "transcripts", "daily_reports"):
+        collection = db[name]
+        latest = collection.find_one(
+            {}, {"updated_at": 1}, sort=[("updated_at", -1), ("_id", -1)]
+        )
+        updated_at = (latest or {}).get("updated_at")
+        revision[name] = {
+            "count": collection.estimated_document_count(),
+            "latest_id": str(latest["_id"]) if latest else None,
+            "updated_at": updated_at.isoformat() if isinstance(updated_at, datetime) else updated_at,
+        }
+    return success_response(revision)
 
 
 @episodes_bp.route("", methods=["GET"])
@@ -245,6 +266,10 @@ def stream_episode_audio(episode_id):
     if not episode:
         return error_response("Episode not found", "EPISODE_NOT_FOUND", 404)
 
+    cached_audio = local_audio_path(episode, current_app.config["MEDIA_ROOT"])
+    if cached_audio:
+        return send_file(cached_audio, conditional=True)
+
     audio_type = episode.get("audio_type") or ""
     if audio_type.startswith("video/youtube"):
         guid = episode.get("guid") or ""
@@ -290,6 +315,11 @@ def download_episode(episode_id):
         return error_response("Episode already downloaded", "ALREADY_DOWNLOADED", 400)
     if not episode.get("audio_url") and not episode.get("guid", "").startswith(("youtube:", "bilibili:")):
         return error_response("No downloadable audio available", "NO_AUDIO_URL", 400)
+
+    from ..services import remote_asr
+    if remote_asr.enabled() and (episode.get("guid") or "").startswith(("youtube:", "bilibili:")):
+        task_id = remote_asr.enqueue(db, episode, provider="audio", owner_id=current_owner_id())
+        return success_response({"task_id": task_id, "status": "queued"})
 
     # 提交下载任务
     def do_download(progress_callback=None):

@@ -60,3 +60,13 @@ def test_fetch_transcript_falls_back_when_primary_fails(monkeypatch):
     assert error is None
     assert result["text"] == "备份字幕内容"
     assert calls["fallback"] == 1
+
+
+def test_pick_caption_language_prefers_english_then_chinese_and_manual_over_auto():
+    info = {"subtitles": {"zh": [{"ext": "vtt"}]},
+            "automatic_captions": {"en": [{"ext": "vtt"}], "zh-Hans-zh": [{"ext": "vtt"}]}}
+    # 手动中文字幕存在时优先手动；没有手动时优先英文自动字幕
+    assert YouTubeService._pick_caption_language(info) == "zh"
+    auto_only = {"subtitles": {}, "automatic_captions": {"en": [], "zh-Hans": []}}
+    assert YouTubeService._pick_caption_language(auto_only) == "en"
+    assert YouTubeService._pick_caption_language({"subtitles": {}, "automatic_captions": {}}) is None

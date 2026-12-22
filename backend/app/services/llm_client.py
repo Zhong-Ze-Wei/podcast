@@ -10,12 +10,14 @@ import logging
 import os
 from typing import Optional
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import httpx
 import openai
 import requests
 
 from app.config import get_config
+from .credentials import resolve_api_key
 
 logger = logging.getLogger(__name__)
 config = get_config()
@@ -24,7 +26,22 @@ config = get_config()
 def reading_request_options(model):
     """全文阅读与编辑任务保留轻量思考，避免默认深思挤占正文输出。"""
     name = model.rsplit("/", 1)[-1].casefold()
-    return {"reasoning_effort": "low"} if name in {"deepseek-v4.1-flash", "deepseek-flash"} else {}
+    return {"reasoning_effort": "low"} if name in {"deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-flash"} else {}
+
+
+def upstream_options(base_url, model):
+    """Pin supported Aiping models to their official provider, including streams."""
+    options = {}
+    if os.getenv('LLM_DISABLE_THINKING', '0') == '1':
+        options = {'thinking': {'type': 'disabled'}, 'enable_thinking': False,
+                   'chat_template_kwargs': {'thinking': False}}
+    if urlsplit(base_url).hostname == 'aiping.cn' and os.getenv('AIPING_OFFICIAL_ONLY', '1') == '1':
+        provider = {'DeepSeek-V4.1-Flash-1017': 'DeepSeek', 'DeepSeek-V4.1-Flash': 'DeepSeek',
+                    'GLM-5.3-Flash': '智谱'}.get(model)
+        if not provider:
+            raise ValueError('Official Aiping provider is not configured for this model')
+        options['provider'] = {'only': [provider], 'allow_fallbacks': False}
+    return options
 
 
 class EmptyLLMResponse(ValueError):
@@ -104,7 +121,7 @@ class LLMClient:
         supports_streaming: bool = True,
     ):
         self.base_url = (base_url or config.LLM_BASE_URL).rstrip("/")
-        self.api_key = api_key or config.LLM_API_KEY
+        self.api_key = resolve_api_key(api_key or config.LLM_API_KEY, 'aiping', self.base_url)
         self.model = model or config.LLM_MODEL
         default_api_format = getattr(config, "LLM_API_FORMAT", self.API_FORMAT_OPENAI)
         self.api_format = api_format or default_api_format
@@ -143,6 +160,7 @@ class LLMClient:
         json_mode: bool = False,
         response_schema: dict = None,
         reasoning_effort: str = None,
+        web_search: bool = False,
     ) -> dict:
         """
         发送聊天请求
@@ -180,9 +198,18 @@ class LLMClient:
         kwargs = {
             "model": model,
             "messages": messages,
-            "max_tokens": max_tokens,
             "temperature": temperature,
         }
+        # max_tokens 为 0/None 时不设上限（LLM_MAX_TOKENS=0 即全局不封顶）
+        if max_tokens:
+            kwargs["max_tokens"] = max_tokens
+        # LLM_DISABLE_THINKING=1：DeepSeek 系思考模型关闭思考，
+        # 否则 reasoning 会烧光输出预算导致正文为空（aiping 实测透传此参数有效）
+        extra = upstream_options(self.base_url, model)
+        if extra:
+            kwargs["extra_body"] = extra
+        if web_search:
+            kwargs['extra_body'] = {**extra, 'tools': [{'type': 'deepseek_web_search'}]}
         if reasoning_effort is not None:
             kwargs["reasoning_effort"] = reasoning_effort
 
@@ -227,6 +254,13 @@ class LLMClient:
                 "provider": getattr(response, "provider", None),
                 "visible_output_characters": len((choice.message.content or "") if choice else ""),
             }
+            if web_search:
+                sources = []
+                for group in getattr(choice.message, 'server_tool_calls', []) or []:
+                    for call in group.get('calls', []):
+                        if call.get('status') == 'completed':
+                            sources.extend(call.get('sources', []))
+                result['search_sources'] = sources
             if not result["content"].strip():
                 reason = "LLM returned empty content" if choice else "LLM returned empty response (no choices)"
                 raise EmptyLLMResponse(reason, result)
@@ -319,6 +353,83 @@ class LLMClient:
             raise EmptyLLMResponse("LLM returned empty content", result)
         return result
 
+    def chat_stream(self, messages: list, model: str = None, max_tokens: int = None, temperature: float = None):
+        """流式对话：yield 内容增量（纯文本片段），异常时终止。
+
+        与 chat() 同参（不支持 json_mode/response_schema）；两个协议路径都实现。
+        """
+        model = model or self.model
+        max_tokens = max_tokens or config.LLM_MAX_TOKENS
+        temperature = temperature if temperature is not None else config.LLM_TEMPERATURE
+
+        if self.api_format == self.API_FORMAT_ANTHROPIC:
+            yield from self._chat_stream_anthropic(messages, model, max_tokens, temperature)
+        else:
+            yield from self._chat_stream_openai(messages, model, max_tokens, temperature)
+
+    def _chat_stream_openai(self, messages, model, max_tokens, temperature):
+        kwargs = {"model": model, "messages": messages, "temperature": temperature, "stream": True}
+        if max_tokens:
+            kwargs["max_tokens"] = max_tokens
+        extra = upstream_options(self.base_url, model)
+        if extra:
+            kwargs["extra_body"] = extra
+        stream = self.client.chat.completions.create(**kwargs)
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            text = getattr(delta, "content", None)
+            if text:
+                yield text
+
+    def _chat_stream_anthropic(self, messages, model, max_tokens, temperature):
+        import json as json_module
+
+        system_parts = []
+        anthropic_messages = []
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content", "")
+            if role == "system":
+                system_parts.append(content)
+            elif role in ("user", "assistant"):
+                anthropic_messages.append({"role": role, "content": content})
+        payload = {
+            "model": model,
+            "messages": anthropic_messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        if system_parts:
+            payload["system"] = "\n\n".join(system_parts)
+        response = requests.post(
+            f"{self.base_url}/messages",
+            headers={
+                "x-api-key": self.api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+                "accept": "text/event-stream",
+            },
+            json=payload,
+            timeout=120,
+            proxies=self._requests_proxies,
+            stream=True,
+        )
+        response.raise_for_status()
+        for raw_line in response.iter_lines(decode_unicode=True):
+            if not raw_line or not raw_line.startswith("data:"):
+                continue
+            try:
+                event = json_module.loads(raw_line[5:].strip())
+            except ValueError:
+                continue
+            if event.get("type") == "content_block_delta":
+                text = (event.get("delta") or {}).get("text")
+                if text:
+                    yield text
+
     def chat_json(
         self,
         messages: list,
@@ -379,7 +490,8 @@ class LLMClient:
             effective_cap = max_tokens or config.LLM_MAX_TOKENS
             completion_tokens = (result.get("usage") or {}).get("completion", 0)
             truncated = "Unterminated" in str(e) or completion_tokens >= effective_cap > 0
-            if truncated and effective_cap < 16384:
+            # 无上限（cap=0）时不再翻倍重试，避免 Unterminated 场景下的无限递归
+            if truncated and 0 < effective_cap < 16384:
                 logger.warning(
                     f"LLM JSON output truncated (completion={completion_tokens}, "
                     f"cap={effective_cap}); retrying with doubled max_tokens"

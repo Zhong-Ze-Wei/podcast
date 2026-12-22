@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 import logging
+import os
 from pathlib import Path
 import re
 from threading import RLock
@@ -12,6 +13,14 @@ from .briefing_lab_service import read_json, write_json
 logger = logging.getLogger(__name__)
 _PUBLICATION_LOCK = RLock()
 REPORT_FIELDS = ("id", "owner_id", "generated_at", "title", "mode", "variant", "topic", "period", "corpus_id", "selection_key", "coverage")
+
+
+def visible_report_owners(owner_id):
+    owners = [owner_id, None]
+    shared_owner = os.getenv("BRIEFING_SHARED_OWNER_ID")
+    if shared_owner and shared_owner not in owners:
+        owners.append(shared_owner)
+    return owners
 
 
 class BriefingStore:
@@ -28,7 +37,7 @@ class BriefingStore:
         """被新版本取代的报告不再出现在列表里，但文件保留便于追溯。"""
         if report.get("superseded_by"):
             return False
-        return report.get("owner_id") in (None, self.owner_id)
+        return report.get("owner_id") in visible_report_owners(self.owner_id)
 
     def supersede(self, directory, *, keep_id, owner_id, period_type, period_start, modes=None):
         """把同一周期（可选限定模式）的旧报告标记为已被 keep_id 取代。
@@ -130,7 +139,8 @@ class BriefingStore:
 
     def history(self, page, per_page, period_type=None, period_start=None, mode=None):
         self.rebuild_index()
-        query = {"owner_id": {"$in": [self.owner_id, None]}}
+        query = {"owner_id": {"$in": visible_report_owners(self.owner_id)},
+                 "superseded_by": {"$in": [None, ""]}}
         if period_type is not None:
             query["period.type"] = period_type
         if period_start is not None:

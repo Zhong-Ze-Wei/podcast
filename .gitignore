@@ -112,3 +112,6 @@ backups/
 # Local AI research snapshots (full transcripts and cache records)
 docs/ai/data/
 codex-rename-probe-*.done
+
+# Evaluation files can contain database IDs, subscribed feeds and excerpts.
+/docs/ai/eval-*.json

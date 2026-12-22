@@ -1,5 +1,6 @@
 """Transcription providers and their backend-owned download dependency."""
 import os
+import re
 from datetime import datetime
 from bson import ObjectId
 from flask import current_app
@@ -19,7 +20,7 @@ class TranscriptionService:
         episode = self.db.episodes.find_one({"_id": ObjectId(episode_id)})
         if not episode:
             raise ValueError("Episode not found")
-        local_provider = provider in {TRANSCRIPTION_PROVIDER_LOCAL_WHISPER, TRANSCRIPTION_PROVIDER_LOCAL_WHISPERX}
+        local_provider = provider in {TRANSCRIPTION_PROVIDER_LOCAL_WHISPER, TRANSCRIPTION_PROVIDER_LOCAL_WHISPERX} | LOCAL_ASR_PROVIDERS | {TRANSCRIPTION_PROVIDER_LOCAL_AUTO}
         needs_download = local_provider and not _get_local_audio_path(episode)
         if needs_download:
             if not download_if_needed:
@@ -34,7 +35,16 @@ class TranscriptionService:
         def transcribing(value):
             percent = value[0] if isinstance(value, tuple) else value
             progress_callback((30 + int(percent * 0.7) if needs_download else percent, "正在转写音频"))
-        return _transcribe_sync(self.db, episode_id, provider, language, transcribing if progress_callback else None)
+        result = _transcribe_sync(self.db, episode_id, provider, language, transcribing if progress_callback else None)
+        # 批量台账：完成后标记，后端重启恢复时不会重复提交
+        from ..services.transcription_job_service import mark_completed
+
+        mark_completed(self.db, episode_id)
+        # 音频是转录原料而非资产：转录完成后按缓存上限后台回收
+        from ..services.audio_cache_service import enforce_async
+
+        enforce_async(self.db)
+        return result
 
     def restore_episode_status(self, episode_id, error):
         oid = ObjectId(episode_id)
@@ -72,14 +82,60 @@ TRANSCRIPTION_PROVIDER_ASSEMBLYAI = "assemblyai"
 TRANSCRIPTION_PROVIDER_MANUAL = "manual"
 
 
+# 本地 ASR 微服务（宿主机 CapsWriter / funasr_spk_server，经 host.docker.internal 调用）
+TRANSCRIPTION_PROVIDER_LOCAL_PARAFORMER = "local_paraformer"
+TRANSCRIPTION_PROVIDER_LOCAL_QWEN = "local_qwen"
+TRANSCRIPTION_PROVIDER_LOCAL_SPK = "local_spk"
+# 按剧集语言自动选引擎：中文 → paraformer（快），英文 → qwen（质量，带语言锁定）
+TRANSCRIPTION_PROVIDER_LOCAL_AUTO = "local_auto"
+LOCAL_ASR_PROVIDERS = {
+    TRANSCRIPTION_PROVIDER_LOCAL_PARAFORMER,
+    TRANSCRIPTION_PROVIDER_LOCAL_QWEN,
+    TRANSCRIPTION_PROVIDER_LOCAL_SPK,
+}
+
+
 SUPPORTED_TRANSCRIPTION_PROVIDERS = {
     TRANSCRIPTION_PROVIDER_AUTO,
     TRANSCRIPTION_PROVIDER_OFFICIAL,
     TRANSCRIPTION_PROVIDER_LOCAL_WHISPER,
     TRANSCRIPTION_PROVIDER_LOCAL_WHISPERX,
+    TRANSCRIPTION_PROVIDER_LOCAL_PARAFORMER,
+    TRANSCRIPTION_PROVIDER_LOCAL_QWEN,
+    TRANSCRIPTION_PROVIDER_LOCAL_SPK,
+    TRANSCRIPTION_PROVIDER_LOCAL_AUTO,
     TRANSCRIPTION_PROVIDER_ASSEMBLYAI,
     TRANSCRIPTION_PROVIDER_MANUAL,
 }
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _episode_asr_language(db, episode):
+    """推断剧集语言（'zh' / 'en'）：feed 的 language 字段优先，标题 CJK 启发式兜底。
+
+    YouTube 频道型 feed 没有 language 字段，但其剧集标题与内容语言一致，
+    标题含中文即可认为中文节目；否则按英文处理（订阅以英文频道为主）。
+    """
+    feed = None
+    if episode.get("feed_id"):
+        feed = db.feeds.find_one({"_id": episode["feed_id"]}, {"language": 1})
+    code = (feed or {}).get("language") or ""
+    if code.lower().startswith("zh"):
+        return "zh"
+    if code.lower().startswith("en"):
+        return "en"
+    title = episode.get("title") or ""
+    cjk = len(_CJK.findall(title))
+    return "zh" if cjk >= max(2, len(title) * 0.2) else "en"
+
+
+def _resolve_local_auto(db, episode, language):
+    """local_auto → 具体引擎 + 语言锁定。返回 (provider, language)。"""
+    language = language or _episode_asr_language(db, episode)
+    if language == "zh":
+        return TRANSCRIPTION_PROVIDER_LOCAL_PARAFORMER, language
+    return TRANSCRIPTION_PROVIDER_LOCAL_QWEN, language
 
 
 SUPPORTED_TRANSCRIPTION_LANGUAGES = {
@@ -131,13 +187,74 @@ def _resolve_transcription_provider(provider, episode):
     if provider == TRANSCRIPTION_PROVIDER_AUTO:
         if episode.get("transcript_url"):
             return TRANSCRIPTION_PROVIDER_OFFICIAL
-        return None
+        # 无官方字幕时不再报"无可用方式"：落到语言路由的本地 ASR
+        # （中文 paraformer 快、英文 qwen 准），这是手动"立即转写"的推荐路径
+        return TRANSCRIPTION_PROVIDER_LOCAL_AUTO
     return provider
 
 
 LOCAL_AI_INSTALL_HINT = (
-    "本地转写组件未安装：在仓库根目录运行 python setup_local_ai.py，"
-    "脚本会按机器配置（Windows/macOS/Linux、有无 NVIDIA GPU）自动选择合适版本（约 1-3GB）"
+    "Whisper/WhisperX 组件未安装（遗留引擎，需 setup_local_ai.py 装 1-3GB）。"
+    "推荐改用本地 ASR 服务引擎：local_auto（按语言自动路由）/ local_paraformer / "
+    "local_qwen / local_spk——它们跑在宿主机上，无需任何安装"
+)
+
+# 宿主机 ASR 服务可达性（socket 连接探测，带 TTL 缓存避免列表页反复连接）
+_ASR_CHECK_TTL = 30.0
+_asr_check_cache = {"at": 0.0, "result": {}}
+
+
+def _asr_targets():
+    """{引擎: (host, port)}：从环境变量解析，默认对齐宿主机 CapsWriter/funasr 部署。"""
+    from .local_asr_service import _env_url
+    from urllib.parse import urlparse
+
+    targets = {}
+    for engine, key, default in (
+        ("paraformer", "ASR_PARAFORMER_URL", "ws://host.docker.internal:6016"),
+        ("qwen", "ASR_QWEN_URL", "ws://host.docker.internal:6017"),
+        ("spk", "ASR_SPK_URL", "ws://host.docker.internal:8767"),
+    ):
+        parsed = urlparse(_env_url(key, default))
+        targets[engine] = (parsed.hostname or "host.docker.internal", parsed.port or 80)
+    return targets
+
+
+def local_asr_reachable():
+    """各 ASR 引擎是否可达：{engine: bool}。结果缓存 30 秒。"""
+    import socket
+    import time
+    from .remote_asr import enabled
+    if enabled():
+        # Queue admission is available while the Mac is offline. Device presence
+        # is reported separately by /asr-worker/status.
+        return {'paraformer': True, 'qwen': True, 'spk': True}
+
+    now = time.time()
+    if now - _asr_check_cache["at"] < _ASR_CHECK_TTL and _asr_check_cache["result"]:
+        return dict(_asr_check_cache["result"])
+    result = {}
+    for engine, (host, port) in _asr_targets().items():
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                result[engine] = True
+        except OSError:
+            result[engine] = False
+    _asr_check_cache.update(at=now, result=result)
+    return result
+
+
+def local_asr_available(engines):
+    """指定引擎集合是否至少一个可达。"""
+    status = local_asr_reachable()
+    return any(status.get(engine) for engine in engines)
+
+
+ASR_SERVICE_UNREACHABLE_HINT = (
+    "本地 ASR 服务未连接：宿主机 CapsWriter(:6016 Paraformer / :6017 Qwen) 与 "
+    "funasr_spk(:8767) 未在运行。服务由 launchd 托管（com.zz.capswriter.* / "
+    "com.zz.funasr-spk），通常重启机器会自动拉起；也可手动 "
+    "launchctl kickstart -k gui/$UID/<标签> 重启对应服务"
 )
 
 
@@ -181,7 +298,8 @@ def _transcribe_video_sync(db, episode_id, service, vid, progress_callback=None)
         {"$set": {"local_path": audio_path, "updated_at": datetime.utcnow()}},
     )
 
-    provider = TRANSCRIPTION_PROVIDER_LOCAL_WHISPERX
+    # 语言路由：中文 paraformer（快）/ 英文 qwen（准），不再依赖 venv 里的 WhisperX
+    provider = TRANSCRIPTION_PROVIDER_LOCAL_AUTO
     result = _transcribe_sync(
         db, episode_id,
         provider=provider,
@@ -316,6 +434,8 @@ def _transcribe_sync(db, episode_id: str, provider=TRANSCRIPTION_PROVIDER_AUTO, 
         raise ValueError("Episode not found")
 
     provider = _resolve_transcription_provider(provider, episode)
+    if provider == TRANSCRIPTION_PROVIDER_LOCAL_AUTO:
+        provider, language = _resolve_local_auto(db, episode, language)
     if not provider:
         raise ValueError("No transcription provider selected")
 
@@ -410,6 +530,76 @@ def _transcribe_sync(db, episode_id: str, provider=TRANSCRIPTION_PROVIDER_AUTO, 
         return {
             "text_length": len(transcript_text),
             "source": TRANSCRIPTION_PROVIDER_LOCAL_WHISPERX,
+            "model": model,
+            "language": language,
+        }
+
+    if provider in LOCAL_ASR_PROVIDERS:
+        local_audio_path = _get_local_audio_path(episode)
+        if not local_audio_path:
+            raise ValueError("Local audio file not found")
+
+        if progress_callback:
+            progress_callback(20)
+
+        from ..services.local_asr_service import (
+            apply_speaker_names,
+            resolve_speakers,
+            transcribe_capswriter,
+            transcribe_spk,
+        )
+
+        speaker_names = None
+        speaker_resolution = None
+        try:
+            if provider == TRANSCRIPTION_PROVIDER_LOCAL_SPK:
+                transcript_text, segments, model = transcribe_spk(local_audio_path)
+                from ..services.local_asr_service import _speaker_resolution_config
+
+                if _speaker_resolution_config().get("enabled"):
+                    if progress_callback:
+                        progress_callback((80, "正在解析说话人身份"))
+                    speaker_resolution = resolve_speakers(episode, transcript_text)
+                    if speaker_resolution.get("speakers"):
+                        transcript_text, segments = apply_speaker_names(
+                            transcript_text, segments, speaker_resolution
+                        )
+                        speaker_names = {
+                            label: (info or {}).get("name")
+                            for label, info in speaker_resolution["speakers"].items()
+                        }
+                        model += "+names"
+            else:
+                engine = "qwen" if provider == TRANSCRIPTION_PROVIDER_LOCAL_QWEN else "paraformer"
+                transcript_text, segments, model = transcribe_capswriter(
+                    local_audio_path, engine=engine, language=language
+                )
+        except Exception as error:
+            raise RuntimeError(f"本地 ASR 服务调用失败（{provider}）：{error}")
+
+        _save_transcript(
+            db,
+            oid,
+            episode,
+            transcript_text,
+            segments,
+            provider,
+            language=language,
+            model=model,
+        )
+        if speaker_names is not None:
+            db.transcripts.update_one(
+                {"owner_id": episode.get("owner_id"), "episode_id": oid},
+                {"$set": {
+                    "speaker_names": speaker_names,
+                    "speaker_resolution": speaker_resolution,
+                }},
+            )
+        if progress_callback:
+            progress_callback(100)
+        return {
+            "text_length": len(transcript_text),
+            "source": provider,
             "model": model,
             "language": language,
         }

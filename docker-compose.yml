@@ -44,10 +44,14 @@ services:
       MEDIA_ROOT: /app/media
       # 容器内的 127.0.0.1 指向容器自己，宿主上的 Clash 必须走这个别名
       # 注意：backend/.env 里的 127.0.0.1 在容器内无效，这里必须覆盖
+      # FlClash 的 mixed-port 实测监听 127.0.0.1:7890（TUN 对容器流量不稳，
+      # 直连会超时/可能落到家宽）。YouTube 抓取强制走 Clash 混合端口 = 走代理节点。
       YOUTUBE_PROXY: http://host.docker.internal:7890
-      CLASH_API_URL: http://host.docker.internal:9090
-      # 经 nginx 反代进来的请求来自容器内网，显式放行该网段以沿用本机免登录
-      AUTH_DEV_TRUSTED_NETWORKS: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      # CLASH_API_URL: http://host.docker.internal:9090  # 外部控制器未开启，留空
+      # 公网隧道开放（2026-11-03）：免登录后门必须关闭，改密码登录
+      # 若仅内网使用可恢复为: 172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
+      AUTH_DEV_TRUSTED_NETWORKS: ""
+      # AUTH_DEV_AUTO_LOGIN 保持 .env 的 zz：仅 127.0.0.1 回环直连 :5000 生效，经 nginx 一律密码墙
     extra_hosts:
       # Linux 上让 host.docker.internal 可用，与 Docker Desktop 行为一致
       - "host.docker.internal:host-gateway"

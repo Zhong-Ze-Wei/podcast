@@ -26,6 +26,7 @@ class Config:
 
     # API配置
     API_PREFIX = "/api"
+    PODCAST_PUBLIC_URL = os.getenv("PODCAST_PUBLIC_URL", "").strip()
 
     # Auth配置
     AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "0").lower() in ("1", "true", "yes", "on")

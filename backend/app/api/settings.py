@@ -14,8 +14,10 @@ settings_bp = Blueprint("settings", __name__)
 
 def mask_api_key(key):
     """部分掩码 API Key：保留前6后4，中间用 ... 替代。"""
-    if not key or len(key) < 12:
-        return key or ""
+    if not key:
+        return ""
+    if key.startswith('env:') or len(key) < 12:
+        return "..."
     return key[:6] + "..." + key[-4:]
 
 
@@ -203,17 +205,19 @@ def test_llm_connection():
 
         from openai import OpenAI
 
-        from ..services.llm_client import build_llm_http_client
+        from ..services.llm_client import build_llm_http_client, upstream_options
+        from ..services.credentials import resolve_api_key
 
-        client = OpenAI(base_url=base_url, api_key=api_key or "sk-placeholder",
+        client = OpenAI(base_url=base_url, api_key=resolve_api_key(api_key, 'aiping', base_url) or "sk-placeholder",
                         http_client=build_llm_http_client())
 
         # 发送简单测试请求
         response = client.chat.completions.create(
             model=llm_model,
             messages=[{"role": "user", "content": "Say 'OK' if you can hear me."}],
-            max_tokens=10,
-            timeout=15,
+            max_tokens=1024,
+            timeout=30,
+            extra_body=upstream_options(base_url, llm_model),
         )
 
         return jsonify({
@@ -354,6 +358,105 @@ def test_tavily_connection():
         return jsonify({"success": False, "error": str(e)}), 200
 
 
+@settings_bp.route("/speaker-resolution", methods=["GET"])
+@require_admin
+def get_speaker_resolution():
+    """获取说话人解析配置"""
+    try:
+        model = get_setting_model()
+        return jsonify(model.get_speaker_resolution())
+    except Exception as e:
+        current_app.logger.error(f"Failed to get speaker resolution config: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@settings_bp.route("/speaker-resolution", methods=["PUT"])
+@require_admin
+def save_speaker_resolution():
+    """保存说话人解析配置"""
+    try:
+        data = request.get_json()
+        if not isinstance(data, dict):
+            return jsonify({"error": "No data provided"}), 400
+        model = get_setting_model()
+        saved = model.save_speaker_resolution(data)
+        return jsonify(saved)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        current_app.logger.error(f"Failed to save speaker resolution config: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@settings_bp.route("/speaker-resolution/test", methods=["POST"])
+@require_admin
+def test_speaker_resolution():
+    """用最近一期带说话人标记的转录实测解析效果"""
+    try:
+        from ..services.local_asr_service import resolve_speakers
+        from app import get_db
+
+        db = get_db()
+        if db is None:
+            return jsonify({"success": False, "error": "数据库不可用"}), 200
+        doc = db.transcripts.find_one(
+            {"source": "local_spk", "text": {"$regex": r"\[Speaker"}},
+            sort=[("created_at", -1)],
+        )
+        if not doc:
+            return jsonify({"success": False, "error": "还没有 local_spk 转录稿，先转一期再试"}), 200
+        episode = db.episodes.find_one({"_id": doc.get("episode_id")}) or {}
+        result = resolve_speakers(episode, doc.get("text", ""))
+        return jsonify({"success": True, "result": result, "episode_title": episode.get("title", "")})
+    except Exception as e:
+        current_app.logger.error(f"Speaker resolution test failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 200
+
+
+@settings_bp.route("/audio-cache", methods=["GET"])
+@require_admin
+def get_audio_cache():
+    """音频缓存占用与上限"""
+    try:
+        from ..services.audio_cache_service import get_cache_stats
+        from app import get_db
+
+        return jsonify(get_cache_stats(get_db()))
+    except Exception as e:
+        current_app.logger.error(f"Failed to get audio cache stats: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@settings_bp.route("/audio-cache", methods=["PUT"])
+@require_admin
+def save_audio_cache():
+    """保存缓存上限（max_gb，0 = 不限制）"""
+    try:
+        data = request.get_json() or {}
+        model = get_setting_model()
+        saved = model.save_audio_cache(data)
+        return jsonify(saved)
+    except (TypeError, ValueError) as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        current_app.logger.error(f"Failed to save audio cache config: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@settings_bp.route("/audio-cache/enforce", methods=["POST"])
+@require_admin
+def enforce_audio_cache():
+    """立即按上限清理缓存"""
+    try:
+        from ..services.audio_cache_service import enforce_cache_limit
+        from app import get_db
+
+        return jsonify(enforce_cache_limit(get_db()))
+    except Exception as e:
+        current_app.logger.error(f"Failed to enforce audio cache: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
 @settings_bp.route("/prompts/search-query", methods=["GET"])
 @require_admin
 def get_search_query_fragment():
@@ -463,6 +566,8 @@ def fetch_provider_models():
 
     try:
         import requests as http_requests
+        from ..services.credentials import resolve_api_key
+        api_key = resolve_api_key(api_key, 'aiping', base_url)
 
         resp = http_requests.get(
             f"{base_url}/models",

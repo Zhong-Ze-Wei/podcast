@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up Podcast database, reports and media
+After=mongod.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/podcast/podcast.env
+ExecStart=/opt/podcast/venv/bin/python /opt/podcast/current/deploy/backup.py
+UMask=0077

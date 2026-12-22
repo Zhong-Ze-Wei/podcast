@@ -7,11 +7,11 @@ def local_audio_path(episode, media_root):
     if not local_path:
         return None
 
-    media_root = os.path.abspath(media_root)
+    media_root = os.path.realpath(media_root)
     candidate = local_path
     if not os.path.isabs(candidate):
         candidate = os.path.join(media_root, candidate)
-    candidate = os.path.abspath(candidate)
+    candidate = os.path.realpath(candidate)
 
     try:
         if os.path.commonpath([media_root, candidate]) != media_root:

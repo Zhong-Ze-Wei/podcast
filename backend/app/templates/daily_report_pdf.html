@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <title>{{ labels.title }} · {{ date }}</title>
+  <style>
+    @page { margin: 0; background: #f9f7fb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 13px/1.72 "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; color: #251e34; overflow-wrap: anywhere; }
+    h1, h2, h3, p, ol, blockquote { margin: 0; }
+    a { color: #553883; text-decoration: none; }
+    .masthead { padding: 27px 36px 23px; color: #fdf9ff; background: #251c36; border-bottom: 4px solid #ad8ddd; }
+    .brand { color: #d9c7f3; font-size: 11px; font-weight: bold; letter-spacing: 1.4px; }
+    h1 { font-size: 35px; line-height: 1.3; margin: 4px 0 8px; }
+    .date { color: #e7d9fb; font-size: 12px; }
+    main { padding: 25px 36px 0; }
+    .lead { background: #efe8f8; border: 1px solid #e1d2ef; border-radius: 10px; padding: 19px 21px; }
+    .kicker { font-size: 11px; color: #644192; font-weight: bold; letter-spacing: .45px; }
+    .lead h2 { margin: 5px 0 7px; font-size: 23px; line-height: 1.43; }
+    .lead p:last-child { color: #50455d; }
+    .contents { margin: 19px 0 26px; }
+    ol { list-style: none; padding: 0; margin-top: 4px; }
+    .contents li { border-bottom: 1px solid #e8dfef; padding: 4px 0; font-size: 12px; }
+    .num { display: inline-block; color: #644192; min-width: 25px; font-size: 11px; font-weight: bold; }
+    .section-title { border-bottom: 2px solid #bca6d5; padding-bottom: 5px; margin-bottom: 0; font-size: 18px; }
+    .finding { padding: 15px 0 17px; border-bottom: 1px solid #e4dce9; }
+    .finding h3 { font-size: 17px; line-height: 1.46; margin: 3px 0 5px; }
+    .finding .context { margin-top: 6px; color: #50455d; }
+    .context strong, .source strong { color: #644192; margin-right: 6px; }
+    blockquote { margin: 8px 0 0; padding: 8px 11px; background: #f1ebf7; border-left: 3px solid #aa8ad0; color: #443550; font-size: 12px; }
+    blockquote b { display: block; color: #644192; font-size: 10px; }
+    blockquote p { white-space: pre-line; }
+    .source { font-size: 11px; color: #514661; margin-top: 8px; }
+    .endnote { margin: 21px 36px 0; color: #5e506a; font-size: 11px; }
+    #report-end { height: 1px; }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <p class="brand">PODMASTER / DAILY</p>
+    <h1>{{ labels.title }}</h1>
+    <p class="date">{{ date }} &nbsp;·&nbsp; {{ labels.count.format(count=edition["items"] | length) }}</p>
+  </header>
+  <main>
+    <section class="lead">
+      <p class="kicker">{{ labels.overview }}</p>
+      <h2>{{ edition.headline or labels.findings }}</h2>
+      {% if edition.summary %}<p>{{ edition.summary }}</p>{% endif %}
+    </section>
+    <nav class="contents">
+      <h2 class="kicker">{{ labels.contents }}</h2>
+      <ol>
+        {% for item in edition["items"] %}
+          <li><a href="#finding-{{ loop.index }}"><span class="num">{{ '%02d' | format(loop.index) }}</span>{{ item.title or labels.findings }}</a></li>
+        {% endfor %}
+      </ol>
+    </nav>
+    <section>
+      <h2 class="section-title">{{ labels.findings }}</h2>
+      {% for item in edition["items"] %}
+        {% set source = item.source or {} %}
+        <article class="finding" id="finding-{{ loop.index }}">
+          <p class="kicker"><span class="num">{{ '%02d' | format(loop.index) }}</span>{{ (source.feed or '') | decode_entities }}</p>
+          <h3>{{ item.title or labels.findings }}</h3>
+          {% if item.finding %}<p>{{ item.finding }}</p>{% endif %}
+          {% if item.why_it_matters %}<p class="context"><strong>{{ labels.why }}</strong>{{ item.why_it_matters }}</p>{% endif %}
+          {% if item.evidence and item.evidence_verified is sameas true %}
+            <blockquote lang="{{ item.evidence_language or lang }}">
+              <b>{{ labels.get(item.evidence_kind, labels.verified) }}</b><p>{{ item.evidence | decode_entities }}</p>
+            </blockquote>
+          {% endif %}
+          {% if source.episode_id or source.title %}
+            <p class="source"><strong>{{ labels.source }}</strong>
+              {% if source.episode_id %}<a href="{{ episode_base }}{{ path_part(source.episode_id) }}">{{ (source.title or source.feed or labels.source) | decode_entities }}</a>
+              {% else %}{{ source.title | decode_entities }}{% endif %}
+            </p>
+          {% endif %}
+        </article>
+      {% endfor %}
+    </section>
+  </main>
+  <footer class="endnote">PodMaster &nbsp;·&nbsp; <a href="{{ issue_url }}">{{ labels.online }}</a></footer>
+  <div id="report-end"></div>
+</body>
+</html>

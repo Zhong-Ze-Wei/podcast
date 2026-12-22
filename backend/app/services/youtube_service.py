@@ -336,24 +336,44 @@ class YouTubeService:
 
         with tempfile.TemporaryDirectory() as tmp:
             cookie_path = cls._write_cookiefile(tmp)
-            opts = {
+            proxy_url = proxy or cls._proxy()
+            meta_opts = {
                 "quiet": True, "no_warnings": True, "noprogress": True, "skip_download": True,
-                "writesubtitles": True, "writeautomaticsub": True,
-                "subtitleslangs": ["en", "zh-Hans", "zh-Hant", "zh"],
-                "subtitlesformat": "vtt",
-                "proxy": proxy or cls._proxy(),
-                "cookiefile": cookie_path,
-                # 只取字幕不取流，无可用格式不算失败；带登录态时 mweb 客户端可绕过
-                # "Sign in to confirm you're not a bot" 与 ASR 轨 exp=xpe 空响应
+                "proxy": proxy_url,
+                "socket_timeout": 20, "retries": 1, "extractor_retries": 1,
                 "ignore_no_formats_error": True,
-                "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
             }
             if cookie_path:
-                opts["extractor_args"] = {"youtube": {"player_client": ["mweb"]}}
-            info = None
+                meta_opts["cookiefile"] = cookie_path
+                # 带登录态时 android/ios 客户端可绕过 "Sign in to confirm you're not a bot"；
+                # web 客户端现多需 PO Token，旧版 mweb 已常返回空轨道，放到最后兜底
+                meta_opts["extractor_args"] = {"youtube": {"player_client": ["android", "ios", "web"]}}
+            # 先只取元数据，挑一条最优语言轨；一次只下这一条，避免同时下 4 条字幕
+            # 触发 timedtext 的 "HTTP 429 Too Many Requests"（住宅节点也会被限流）
+            try:
+                with YoutubeDL(meta_opts) as ydl:
+                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+            except Exception as error:
+                message = str(error)
+                if "429" in message or "Too Many" in message:
+                    return None, "Subtitle download throttled (429)"
+                return None, cls._classify_error(error)
+            if not info:
+                return None, "YouTube 未返回视频信息"
+            language = cls._pick_caption_language(info)
+            if not language:
+                return None, "No subtitles available for this video"
+            opts = {
+                **meta_opts,
+                "writesubtitles": True, "writeautomaticsub": True,
+                "subtitleslangs": [language],
+                "subtitlesformat": "vtt",
+                "sleep_interval_subtitles": 1,
+                "outtmpl": os.path.join(tmp, "%(id)s.%(ext)s"),
+            }
             try:
                 with YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+                    ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
             except Exception as error:
                 message = str(error)
                 if "429" in message or "Too Many" in message:
@@ -362,18 +382,10 @@ class YouTubeService:
             files = glob.glob(os.path.join(tmp, "*.vtt"))
             if not files:
                 # 元数据里有字幕轨却没下到文件 → timedtext 下载被限流，不是真没字幕
-                if (info or {}).get("automatic_captions") or (info or {}).get("subtitles"):
+                if info.get("automatic_captions") or info.get("subtitles"):
                     return None, "Subtitle download throttled (429)"
                 return None, "No subtitles available for this video"
 
-            def lang_rank(path):
-                name = os.path.basename(path)
-                for rank, tag in enumerate(("en", "zh-Hans", "zh-Hant", "zh")):
-                    if f".{tag}." in name:
-                        return rank
-                return 99
-
-            files.sort(key=lang_rank)
             vtt_path = files[0]
             language_match = re.search(r"\.([a-zA-Z-]+)\.vtt$", os.path.basename(vtt_path))
             with open(vtt_path, encoding="utf-8", errors="ignore") as fh:
@@ -384,8 +396,24 @@ class YouTubeService:
             return {
                 "text": text,
                 "segments": segments,
-                "language": language_match.group(1) if language_match else "en",
+                "language": language_match.group(1) if language_match else language,
             }, None
+
+    @staticmethod
+    def _pick_caption_language(info: dict):
+        """从 info 的字幕轨里挑一条：优先英文字幕，其次中文；手动字幕优先于自动字幕。"""
+        manual = list((info.get("subtitles") or {}).keys())
+        automatic = list((info.get("automatic_captions") or {}).keys())
+        priority = ("en", "en-orig", "en-US", "en-GB", "zh-Hans", "zh-Hant", "zh")
+        for pool in (manual, automatic):
+            for wanted in priority:
+                if wanted in pool:
+                    return wanted
+            for wanted in priority:
+                matched = next((tag for tag in pool if tag.startswith(wanted)), None)
+                if matched:
+                    return matched
+        return (manual or automatic or [None])[0]
 
     @staticmethod
     def _parse_vtt_segments(content: str) -> list:
@@ -528,34 +556,50 @@ class YouTubeService:
 
         用于在入队前就把"频道主没开字幕轨"的期筛掉，避免抓一次失败才知道、
         之后每轮补捞又重试一遍。
+
+        风控假阴性防护：被 bot 检测命中时 YouTube 会返回剥离版播放器（有格式但
+        字幕轨为空，android/mweb/web 表现不一且随时间波动）。因此空轨道结论要
+        换客户端组合交叉确认——两组不同客户端都说没有才算真没有；任一组看到
+        轨道即返回 has。全部失败（网络/限流）返回 error，由调用方记 unknown。
         Returns: ({"manual": [...], "automatic": [...], "available": bool}, error)
         """
         import tempfile
 
         from yt_dlp import YoutubeDL
 
-        with tempfile.TemporaryDirectory() as tmp:
-            cookie_path = cls._write_cookiefile(tmp)
-            opts = {
-                "quiet": True, "no_warnings": True, "noprogress": True, "skip_download": True,
-                "proxy": proxy or cls._proxy(),
-                "socket_timeout": 20, "retries": 1, "extractor_retries": 1,
-                # 只要元数据：不取流也不写字幕文件
-                "ignore_no_formats_error": True,
-            }
-            if cookie_path:
-                opts["cookiefile"] = cookie_path
-                opts["extractor_args"] = {"youtube": {"player_client": ["mweb"]}}
-            try:
-                with YoutubeDL(opts) as ydl:
-                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-            except Exception as error:
-                return None, cls._classify_error(error)
-            if not info:
-                return None, "YouTube 未返回视频信息"
-            tracks = cls.caption_tracks(info)
-            tracks["title"] = info.get("title") or ""
-            return tracks, None
+        client_sets = [["android", "ios", "web"], ["mweb", "tv"]]
+        empty_count, last_error = 0, None
+        for clients in client_sets:
+            with tempfile.TemporaryDirectory() as tmp:
+                cookie_path = cls._write_cookiefile(tmp)
+                opts = {
+                    "quiet": True, "no_warnings": True, "noprogress": True, "skip_download": True,
+                    "proxy": proxy or cls._proxy(),
+                    "socket_timeout": 20, "retries": 1, "extractor_retries": 1,
+                    # 只要元数据：不取流也不写字幕文件
+                    "ignore_no_formats_error": True,
+                }
+                if cookie_path:
+                    opts["cookiefile"] = cookie_path
+                opts["extractor_args"] = {"youtube": {"player_client": clients}}
+                try:
+                    with YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+                except Exception as error:
+                    last_error = cls._classify_error(error)
+                    continue
+                if not info:
+                    last_error = "YouTube 未返回视频信息"
+                    continue
+                tracks = cls.caption_tracks(info)
+                if tracks["available"]:
+                    tracks["title"] = info.get("title") or ""
+                    return tracks, None
+                empty_count += 1
+        if empty_count:
+            # 两组客户端都成功提取且都无轨道：真没有字幕
+            return {"manual": [], "automatic": [], "available": False, "title": ""}, None
+        return None, last_error or "字幕轨道探测失败"
 
     @classmethod
     def fetch_metadata(cls, video_id: str) -> Tuple[Optional[dict], Optional[str]]:
@@ -584,7 +628,7 @@ class YouTubeService:
             # 带登录态：数据中心 IP 常被要求 "Sign in to confirm you're not a bot"
             if cookie_path:
                 opts["cookiefile"] = cookie_path
-                opts["extractor_args"] = {"youtube": {"player_client": ["mweb"]}}
+                opts["extractor_args"] = {"youtube": {"player_client": ["android", "ios", "web"]}}
             try:
                 with YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(
@@ -620,29 +664,55 @@ class YouTubeService:
         from yt_dlp import YoutubeDL
         from ..config import Config
         import os
+        import shutil
+        import tempfile
 
         audio_dir = Config.AUDIO_DIR
         os.makedirs(audio_dir, exist_ok=True)
         outtmpl = os.path.join(audio_dir, f"yt_{video_id}.%(ext)s")
 
-        opts = {
-            "format": "bestaudio/best",
-            "outtmpl": outtmpl,
-            "quiet": True,
-            "no_warnings": True,
-            "noplaylist": True,
-            "proxy": cls._proxy(),
-        }
+        # cookie 写到本次调用独立的临时目录：并发下共用同一 cookies.txt 会互相截断，
+        # 导致 "does not look like a Netscape format cookies file" 和机器人验证。
+        cookie_dir = tempfile.mkdtemp(prefix="ytcookie_")
         try:
-            with YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(
-                    f"https://www.youtube.com/watch?v={video_id}", download=True
-                )
-        except Exception as e:
-            return None, cls._classify_error(e)
-
-        path = info.get("requested_downloads", [{}])[0].get("filepath")
-        return path, None
+            cookie_path = cls._write_cookiefile(cookie_dir)
+            base_opts = {
+                "outtmpl": outtmpl,
+                "quiet": True,
+                "no_warnings": True,
+                "noprogress": True,
+                "noplaylist": True,
+                "proxy": cls._proxy(),
+                "http_headers": {"User-Agent": "com.google.android.youtube/19.09.37 (Linux; U; Android 11)"},
+            }
+            if cookie_path:
+                base_opts["cookiefile"] = cookie_path
+            # 第一选择：tv_embedded 客户端的纯音频轨（约 3–6MB/10 分钟，远小于整段视频）；
+            # 失败再退到 android 的低分辨率视频，由 DownloadService 再压成 16k mp3。
+            # 关键：YouTube 会为视频生成多语言"配音轨"（dubbed-auto）。不带语言偏好时
+            # worstaudio 可能选中阿拉伯语/印地语等配音轨，转录出来就完全串语言。
+            # language_preference>=0 只取原声/默认音轨。
+            attempts = [
+                {"format": "worstaudio[language_preference>=0]/bestaudio[language_preference>=0]/worstaudio",
+                 "extractor_args": {"youtube": {"player_client": ["tv_embedded"]}}},
+                {"format": "worst[language_preference>=0][height<=480]/worst[language_preference>=0]/worst",
+                 "extractor_args": {"youtube": {"player_client": ["android", "web"]}}},
+            ]
+            last_error = None
+            for extra in attempts:
+                opts = {**base_opts, **extra}
+                try:
+                    with YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+                except Exception as error:  # 换下一个客户端组合再试
+                    last_error = error
+                    continue
+                path = (info or {}).get("requested_downloads", [{}])[0].get("filepath")
+                if path:
+                    return path, None
+            return None, cls._classify_error(last_error) if last_error else "Could not download audio"
+        finally:
+            shutil.rmtree(cookie_dir, ignore_errors=True)
 
     @staticmethod
     def _classify_error(error: Exception) -> str:

@@ -53,11 +53,10 @@ class MockCollection:
         return InsertManyResult([d["_id"] for d in docs], acknowledged=True)
 
     def find_one(self, query, *args, **kwargs):
-        from bson import ObjectId
-        for doc in self._data:
-            if self._match(doc, query):
-                return dict(doc)
-        return None
+        cursor = self.find(query, *args, **kwargs)
+        if kwargs.get("sort"):
+            cursor.sort(kwargs["sort"])
+        return next(iter(cursor), None)
 
     def find(self, query=None, *args, **kwargs):
         query = query or {}
@@ -66,7 +65,9 @@ class MockCollection:
         if projection:
             included = [key for key, enabled in projection.items() if enabled and key != "_id"]
             if included:
-                results = [{key: value for key, value in doc.items() if key in included or (key == "_id" and projection.get("_id", 1))} for doc in results]
+                results = [{key: value for key, value in doc.items()
+                            if key in included or any(name.startswith(key + ".") for name in included)
+                            or (key == "_id" and projection.get("_id", 1))} for doc in results]
             else:
                 results = [{key: value for key, value in doc.items() if projection.get(key, 1)} for doc in results]
         return MockCursor(results)
@@ -91,6 +92,23 @@ class MockCollection:
             self.insert_one(new_doc)
             return UpdateResult({"n": 1, "nModified": 0}, True)
         return UpdateResult({"n": 0, "nModified": 0}, True)
+
+    def update_many(self, query, update, **kwargs):
+        from pymongo.results import UpdateResult
+
+        matched = modified = 0
+        for i, orig_doc in enumerate(self._data):
+            if not self._match(orig_doc, query):
+                continue
+            matched += 1
+            before = dict(orig_doc)
+            if "$set" in update:
+                self._data[i].update(update["$set"])
+            for field in update.get("$unset", {}):
+                self._data[i].pop(field, None)
+            if self._data[i] != before:
+                modified += 1
+        return UpdateResult({"n": matched, "nModified": modified}, True)
 
     def delete_one(self, query):
         for i, doc in enumerate(self._data):
@@ -117,7 +135,16 @@ class MockCollection:
     def _match(self, doc, query):
         for key, value in query.items():
             if isinstance(value, dict) and "$exists" in value:
-                if (key in doc) != bool(value["$exists"]):
+                missing = object()
+                current = doc
+                for part in key.split("."):
+                    if isinstance(current, dict):
+                        current = current.get(part, missing)
+                    elif isinstance(current, list) and part.isdigit() and int(part) < len(current):
+                        current = current[int(part)]
+                    else:
+                        current = missing
+                if (current is not missing) != bool(value["$exists"]):
                     return False
             if key == "$or":
                 if not any(self._match(doc, clause) for clause in value):

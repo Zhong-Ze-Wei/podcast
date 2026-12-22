@@ -49,10 +49,18 @@ class EpisodeQueryService:
         self.cloud_enabled = cloud_enabled
         self.ai_enabled = ai_enabled
         self.can_process = can_process
-        # 浏览页面只检查组件是否安装；提交转录时再验证实际运行环境。
+        # 引擎分两层：宿主机 ASR 微服务（推荐，socket 探测真实可达性，30s 缓存）
+        # 与 venv 内的 Whisper 系（遗留，只看装没装）。
+        from .transcription_service import local_asr_reachable
+
+        self._asr_reachable = local_asr_reachable()
         self.local_providers = {
             "local_whisper": find_spec("faster_whisper") is not None,
             "local_whisperx": find_spec("whisperx") is not None,
+            "local_auto": self._asr_reachable.get("paraformer") or self._asr_reachable.get("qwen"),
+            "local_paraformer": self._asr_reachable.get("paraformer", False),
+            "local_qwen": self._asr_reachable.get("qwen", False),
+            "local_spk": self._asr_reachable.get("spk", False),
         }
 
     def list(self, user_id, params, page, per_page, feed_id=None):
@@ -135,10 +143,17 @@ class EpisodeQueryService:
     def _providers(self, episode, has_audio):
         downloadable = bool(episode.get("audio_url") or episode.get("guid", "").startswith(("youtube:", "bilibili:")))
         providers = []
-        for provider in ("official", "local_whisper", "local_whisperx", "assemblyai"):
+        # local_auto（语言路由）是推荐引擎放最前；Whisper 系是遗留选项沉底
+        asr_engines = ("local_auto", "local_paraformer", "local_qwen", "local_spk")
+        for provider in ("official", *asr_engines, "local_whisper", "local_whisperx", "assemblyai"):
             reason = None
             if provider == "official" and not episode.get("transcript_url"):
                 reason = "NO_TRANSCRIPT_URL"
+            elif provider in asr_engines:
+                if not self.local_providers[provider]:
+                    reason = "ASR_SERVICE_UNREACHABLE"
+                elif not has_audio and not downloadable:
+                    reason = "NO_AUDIO_URL"
             elif provider in self.local_providers:
                 if not self.local_providers[provider]:
                     reason = "LOCAL_AI_NOT_INSTALLED"

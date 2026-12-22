@@ -140,3 +140,19 @@
   .bm-exclude-zone { flex-wrap: wrap; gap: 10px; }
   .bm-exclude-hint { max-width: none; }
 }
+
+/* ---- 先补齐本期文稿 ---- */
+.bm-fill { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:11px; }
+.bm-fill-button { display:inline-flex; align-items:center; gap:7px; padding:6px 12px; border:1px solid #6f8a5f; border-radius:999px; background:#26331f; color:#d9ecb7; font-size:12px; font-weight:500; cursor:pointer; transition:background .2s,border-color .2s,color .2s; }
+.bm-fill-button:hover { background:#31422a; border-color:#9fbf88; color:#eefad6; }
+.bm-fill-line { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--bm-muted); }
+.bm-fill-line.is-done { color:#b1cda7; }
+.bm-fill-line.is-warn { color:#e0c48a; }
+.bm-fill-line.is-error { color:#e0a08a; }
+.bm-fill-bar { flex:1 1 140px; max-width:260px; height:5px; border-radius:999px; background:#22302a; overflow:hidden; }
+.bm-fill-bar > div { height:100%; background:#9fbf88; border-radius:999px; transition:width .4s ease; }
+.bm-status .is-transcribing { color:#c6d9b2; }
+.bm-status .is-fill-failed { color:#e0a08a; }
+@keyframes bm-spin { to { transform:rotate(360deg); } }
+.bm-spinning { animation:bm-spin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .bm-spinning { animation:none; } }

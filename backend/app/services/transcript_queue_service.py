@@ -26,6 +26,8 @@ PRIORITY_NEW_EPISODE = 0
 PRIORITY_HISTORY = 10
 # 同一期连续被限流的最大次数；超过后记为不可用，避免无限重试烧出口 IP
 MAX_THROTTLE_ATTEMPTS = 3
+# 判死复核确认"有轨但被剥离"后的排回重试上限；超限落 none 结论，靠补捞 TTL 复活
+MAX_STRIPPED_ATTEMPTS = 5
 # 每抓多少期主动轮换一次出口节点，把负载摊到多个 IP 上（0 = 关闭主动轮换）
 PROACTIVE_ROTATE_EVERY = int(os.getenv("TRANSCRIPT_ROTATE_EVERY", "8") or 0)
 
@@ -431,6 +433,24 @@ class TranscriptQueue:
         self._stats["failed"] += 1
         # 明确"没有字幕/字幕被禁用"是终局结论，落成轨道状态，补捞与队列都不再碰
         if "No subtitles" in message or "No transcript" in message or "disabled" in message.lower():
+            # 风控假阴性复核：探测换多组客户端交叉确认，任一组看到轨道就说明只是
+            # 被剥离了字幕数据，不判死、排回队列按常规间隔重试（上限防打转）
+            tracks, _ = YouTubeService.probe_captions(video_id)
+            if tracks and tracks.get("available"):
+                stripped = int(item.get("stripped_attempts") or 0) + 1
+                item["stripped_attempts"] = stripped
+                db.episodes.update_one({"_id": episode["_id"]},
+                                       {"$set": {"transcript_fetch_error": "字幕轨存在但接口被风控，稍后重试"}})
+                if stripped <= MAX_STRIPPED_ATTEMPTS:
+                    with self._lock:
+                        item.pop("started_at", None)
+                        item["priority"] = PRIORITY_HISTORY + stripped
+                        self._items.append(item)
+                        self._sort_locked()
+                        self._wake.notify_all()
+                    logger.warning("字幕轨交叉复核为有轨，%s 第 %d 次排回重试",
+                                   item.get("title", "")[:40], stripped)
+                    return
             self._mark_no_captions(episode)
             db.episodes.update_one({"_id": episode["_id"]},
                                    {"$set": {"transcript_fetch_error": _humanize_subtitle_error(message)}})

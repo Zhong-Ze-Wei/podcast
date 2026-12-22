@@ -218,12 +218,19 @@ def modes():
     if "period_type" not in request.args and "period_start" not in request.args:
         return success_response(BriefingModesService(owner_id=owner_id).snapshot(topic=request.args.get("topic")))
     scope_service = _scope_service(owner_id)
+    service = BriefingModesService(owner_id=owner_id, report_service=scope_service.report_service, scope_service=scope_service)
+    period_type = request.args.get("period_type", "week")
+    period_start = request.args.get("period_start")
+    topic = request.args.get("topic")
+    candidates = None
+    if period_start is None and request.args.get("prefer_published") == "1" and period_type in ("week", "month"):
+        candidates = service.report_service.store.reports("content-modes-v1/reports")
+        period_start = max(service.period_editions(period_type, candidates, topic), default=None)
     try:
-        scope = scope_service.collect(request.args.get("period_type", "week"), request.args.get("period_start"))
+        scope = scope_service.collect(period_type, period_start)
     except ValueError as error:
         return error_response(str(error), "INVALID_PERIOD", 400)
-    service = BriefingModesService(owner_id=owner_id, report_service=scope_service.report_service, scope_service=scope_service)
-    return success_response(service.snapshot(topic=request.args.get("topic"), scope=scope))
+    return success_response(service.snapshot(topic=topic, scope=scope, candidates=candidates))
 
 
 @briefing_reports_bp.route("/modes/generate", methods=["POST"])

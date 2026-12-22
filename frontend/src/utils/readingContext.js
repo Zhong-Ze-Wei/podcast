@@ -1,3 +1,5 @@
+import { publicPath } from './publicPath.js';
+
 const MODES = ['core', 'quotes', 'connections', 'concepts', 'resources'];
 
 export function readBriefingRoute(search) {
@@ -5,7 +7,7 @@ export function readBriefingRoute(search) {
   const type = query.get('period_type');
   const start = query.get('period_start');
   const validStart = /^\d{4}-\d{2}-\d{2}$/.test(start || '') && Number.isFinite(Date.parse(start)) && new Date(start).toISOString().slice(0, 10) === start;
-  return { periodType: type === 'month' ? 'month' : 'week', periodStart: validStart ? start : null, mode: MODES.includes(query.get('mode')) ? query.get('mode') : 'core', selectedTag: '', showAll: query.get('all') === '1', readingSource: query.get('source') || null };
+  return { periodType: ['day', 'month'].includes(type) ? type : 'week', periodStart: validStart ? start : null, mode: MODES.includes(query.get('mode')) ? query.get('mode') : 'core', selectedTag: '', showAll: query.get('all') === '1', readingSource: query.get('source') || null };
 }
 
 export function briefingPath(section, context) {
@@ -15,7 +17,7 @@ export function briefingPath(section, context) {
   query.set('mode', context.mode || 'core');
   if (context.showAll) query.set('all', '1');
   if (context.readingSource) query.set('source', context.readingSource);
-  return `${section === 'saved' ? '/briefing/saved' : '/briefing'}?${query}`;
+  return publicPath(`${section === 'saved' ? '/briefing/saved' : '/briefing'}?${query}`);
 }
 
 export function settingsReturnContext(view, mode, briefing, path) {

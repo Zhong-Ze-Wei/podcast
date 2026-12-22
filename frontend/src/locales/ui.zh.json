@@ -1,4 +1,5 @@
 {
+  "macAudioPreparing": "正在等待 Mac 下载并同步音频。同步完成后会自动尝试播放。",
   "subscriptionRefreshStartedEpisodesWillUpdateWhen": "已提交订阅同步，完成后会更新节目。",
   "couldNotStartTheSubscriptionRefreshPlease": "订阅同步未能启动，请重试。",
   "couldNotLoadThisSubscription": "订阅暂时无法加载。",
@@ -344,7 +345,7 @@
   "summarized": "已摘要",
   "error": "出错",
   "thisEpisodeHasNoOfficialSubtitles": "当前节目没有官方字幕。",
-  "localTranscriptionComponentsAreNotInstalled": "本地转写组件尚未安装。",
+  "localTranscriptionComponentsAreNotInstalled": "Whisper 组件未安装（遗留引擎）。推荐使用本地 ASR 服务：智能路由 / 快速 / 高精度，无需安装",
   "cloudTranscriptionIsDisabled": "云端转写尚未开启。",
   "thisEpisodeHasNoAvailableAudio": "当前节目没有可读取的音频。",
   "aTaskIsAlreadyRunningForThis": "这期节目已有任务正在处理。",
@@ -533,5 +534,18 @@
   "transcriptQueueBacklog": "当前排队 {{count}} 期，全部抓完约需 {{duration}}。",
   "resetAllFive": "重置这五篇",
   "resetAllFiveHint": "用当前的关注话题与最新材料，一次重做这一期的五个栏目",
-  "reportOutdated": "材料已更新，可重置"
+  "reportOutdated": "材料已更新，可重置",
+  "localParaformer": "本地 Paraformer（快速）",
+  "localQwenAsr": "本地 Qwen3-ASR（精准）",
+  "localSpkAsr": "本地转写 · 分说话人",
+  "localAsrServiceHint": "调用本机 CapsWriter ASR 服务，无需 API 费用",
+  "localSpkAsrHint": "调用本机说话人分离服务，输出带 [Speaker] 标记",
+  "asrServiceUnreachable": "本地 ASR 服务未连接（宿主机 :6016/:6017/:8767）。服务由 launchd 托管，重启机器会自动拉起。",
+  "localAutoAsr": "智能路由（推荐）",
+  "localAutoAsrHint": "中文走 Paraformer（快）、英文走 Qwen3-ASR（准），自动选择",
+  "daily": "日报",
+  "dailyDiscovery": "发现",
+  "dailyPerspectives": "观点",
+  "dailyThreads": "线索",
+  "today": "今天"
 }

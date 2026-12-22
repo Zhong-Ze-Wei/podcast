@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from .briefing_lab_service import analysis_coverage, corpus_id, now_iso, read_json, split_text, write_json
 from .briefing_reading_service import BriefingReadingService, _selected_quote_time, _short_text, selected_quote
 from .briefing_report_service import BriefingReportService, KINDS
+from .briefing_scope_service import calendar_period
 
 
 TOPIC_TAGS = ("AI", "编程", "商业", "管理", "历史", "科学")
@@ -352,9 +353,23 @@ class BriefingModesService:
         self.owner_id = owner_id
         self.scope_service = scope_service
 
-    def _latest(self, mode, identifier, topic=None, selection_key=None, period=None):
+    def period_editions(self, period_type, candidates, topic=None):
+        editions = {}
+        for report in candidates:
+            saved = report.get("period") or {}
+            mode = report.get("mode")
+            if (report.get("owner_id") != self.owner_id or saved.get("type") != period_type
+                    or not saved.get("start") or mode not in MODE_INDEX
+                    or (topic is not None and report.get("topic", "") != topic)):
+                continue
+            editions.setdefault(saved["start"], set()).add(mode)
+        return editions
+
+    def _latest(self, mode, identifier, topic=None, selection_key=None, period=None, candidates=None):
         matches = []
-        for report in self.report_service.store.reports("content-modes-v1/reports"):
+        if candidates is None:
+            candidates = self.report_service.store.reports("content-modes-v1/reports")
+        for report in candidates:
             if report.get("owner_id") not in (None, self.owner_id) or report["mode"] != mode:
                 continue
             if period is not None:
@@ -377,12 +392,21 @@ class BriefingModesService:
     def report(self, report_id):
         return self.report_service.store.report(report_id)
 
-    def snapshot(self, topic=None, scope=None):
+    def snapshot(self, topic=None, scope=None, candidates=None):
         if scope is not None:
             corpus = scope["corpus"]
             identifier = corpus_id(corpus)
+            if candidates is None:
+                candidates = self.report_service.store.reports("content-modes-v1/reports")
+            period_type = scope["period"]["type"]
+            editions = self.period_editions(period_type, candidates, topic)
+            periods = {period["start"]: dict(period) for period in scope["periods"]}
+            # Saved issues remain discoverable if feeds or transcripts have since been removed.
+            for start in editions:
+                if start not in periods:
+                    periods[start] = calendar_period(period_type, start)
             # 已发布报告是按自然周期保留的阅读成果；配置变化不能将历史报告隐藏。
-            reports = {mode["id"]: self._latest(mode["id"], identifier, topic, scope["selection_key"], scope["period"]) for mode in MODES}
+            reports = {mode["id"]: self._latest(mode["id"], identifier, topic, scope["selection_key"], scope["period"], candidates) for mode in MODES}
             for report in reports.values():
                 if report is not None:
                     report["matches_current_selection"] = report.get("selection_key") == scope["selection_key"]
@@ -391,7 +415,9 @@ class BriefingModesService:
                       "reports": reports, "sources": self.report_service._metadata(corpus),
                       "corpus": {"id": identifier, "characters": sum(len(source["full_text"]) for source in corpus["sources"]), "source_count": len(corpus["sources"])},
                       "extraction": self.report_service._extraction_status(corpus)}
-            return {**result, **{key: scope[key] for key in ("period", "periods", "materials", "interests", "preferences", "screening", "selection_key", "episode_analysis")},
+            return {**result, **{key: scope[key] for key in ("period", "materials", "interests", "preferences", "screening", "selection_key", "episode_analysis")},
+                    "periods": [{**periods[start], "published_modes": sorted(editions.get(start, ()))}
+                                for start in sorted(periods, reverse=True)],
                     "extraction": {"status": "completed" if scope["episode_analysis"]["completed_episodes"] == len(corpus["sources"]) else "partial" if scope["episode_analysis"]["completed_episodes"] else "not_started",
                                    "completed_chunks": 0, "total_chunks": 0}}
         corpus = self.report_service.corpus()
@@ -544,7 +570,8 @@ class BriefingModesService:
         attempt_id = uuid.uuid4().hex
         result, metadata = self.report_service.lab._model_call(COMPACT_SYSTEM, prompt,
             lambda value: validate_compact_modes(value, selected, cards, corpus), task_prompt=task_prompt,
-            max_tokens=12000, max_attempts=1, audit_path=self.root / "attempts" / f"{attempt_id}.json",
+            # 0 = 不设输出上限：思考关闭后由模型自然收尾，避免大汇总被 max_tokens 截断
+            max_tokens=0, max_attempts=1, audit_path=self.root / "attempts" / f"{attempt_id}.json",
             audit_context={"stage": "combined_modes", "modes": selected, "owner_id": self.owner_id, "corpus_id": corpus_id(corpus)})
         reports = {}
         for index, mode in enumerate(selected):

@@ -226,6 +226,20 @@ class FeedAutoRefresher:
             return 0
         self._last_transcript_sweep = now
 
+        # "确认无字幕"的结论 7 天后复活重探：风控期的假阴性（被剥离字幕轨的
+        # 空播放器）在这里自愈；真没有的期重探一次就重新落回 none，代价可控。
+        # 注意不动 transcript_gave_up_at（连续限流放弃是另一回事，捞回来只会
+        # 重复献祭出口 IP）
+        revived = self.db.episodes.update_many({
+            "audio_type": "video/youtube", "has_transcript": {"$ne": True},
+            "caption_probed_at": {"$lt": datetime.utcnow() - timedelta(days=7)},
+            "$or": [{"caption_tracks_state": "none"},
+                    {"transcript_fetch_error": {"$regex": "No subtitles|No transcript"}}],
+        }, {"$unset": {"caption_tracks_state": "", "caption_tracks": "",
+                      "transcript_fetch_error": "", "caption_probed_at": ""}})
+        if revived.modified_count:
+            logger.info("已复活 %d 期过期的无字幕结论（重新探测）", revived.modified_count)
+
         query = {
             "audio_type": "video/youtube", "has_transcript": {"$ne": True},
             "guid": {"$regex": "^youtube:"},

@@ -3,7 +3,7 @@ import { localizeUiMessage } from './utils/localization';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
-import { authApi, feedsApi, episodesApi, setAuthToken } from './services/api';
+import { authApi, feedsApi, episodesApi, tasksApi, setAuthToken } from './services/api';
 import {
   AUTO_REFRESH_KEY,
   TASK_POLL_KEY,
@@ -21,8 +21,11 @@ import WorkspaceView from './components/views/WorkspaceView';
 import RecentUpdatesView from './components/views/RecentUpdatesView';
 import SettingsView from './components/views/SettingsView';
 import BriefingReportsView from './components/views/BriefingReportsView';
-import { getExternalPlaybackUrl, getPlaybackPosition } from './utils/briefingPlayback';
+import QaView from './components/views/QaView';
+import { getEmbeddedPlaybackUrl, getExternalPlaybackUrl, getPlaybackPosition } from './utils/briefingPlayback';
+import { readResearchScope, researchPath } from "./utils/researchRoute";
 import { parseAppPath } from './utils/appRoutes';
+import { publicPath, appPath } from './utils/publicPath';
 import { readBriefingRoute, briefingPath, settingsReturnContext, mergeBriefingNavigation } from './utils/readingContext';
 import { createFeedRefreshAction } from './utils/taskActions';
 import AuthView from './components/views/AuthView';
@@ -59,6 +62,8 @@ const SIMPLE_VIEW_PATHS = {
   recent: '/recent',
   settings: '/settings',
   briefing: '/briefing',
+  qa: '/qa',
+  daily: '/daily',
   briefingSaved: '/briefing/saved',
   briefingSettings: '/briefing/settings'
 };
@@ -78,6 +83,7 @@ export default function App() {
   const [previousView, setPreviousView] = useState('workspace'); // 记录进入详情页之前的视图，用于返回
   const [viewMode, setViewMode] = useState('traditional');
   const [briefingNavigation, setBriefingNavigation] = useState(null);
+  const [researchLocation, setResearchLocation] = useState(() => ({ scope: readResearchScope(window.location.search) }));
   const briefingContextRef = useRef({ periodType: 'week', periodStart: null, mode: 'core', selectedTag: '', showAll: false, readingSource: null, scroll: { top: 0 } });
   const [returnContext, setReturnContext] = useState(null);
   const [settingsTab, setSettingsTab] = useState('general');
@@ -89,6 +95,8 @@ export default function App() {
   const [episodeTab, setEpisodeTab] = useState('transcript');
   const [episodeOpenVersion, setEpisodeOpenVersion] = useState(0);
   const [currentPlaying, setCurrentPlaying] = useState(null);
+  const [embeddedPlayback, setEmbeddedPlayback] = useState(null);
+  const audioRequest = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [authLoading, setAuthLoading] = useState(true);
@@ -109,7 +117,8 @@ export default function App() {
     if (episode?.audio_type?.startsWith('video/youtube')) {
       return episodesApi.getStreamUrl(episode.id);
     }
-    return episode?.local_audio_url || episode?.audio_url || '';
+    if (episode?.audio_type?.startsWith('video/bilibili')) return '';
+    return episode?.audio_url || '';
   };
   const lastSavedPositionRef = useRef(0); // 上次保存的位置，避免频繁保存
   const hasInAppNavigationRef = useRef(false);
@@ -150,6 +159,54 @@ export default function App() {
     feedList.reload();
     setRefreshVersion(version => version + 1);
   }, [feedList.reload]);
+
+  const [dailyRevision, setDailyRevision] = useState('');
+  const selectedContent = useRef({});
+  selectedContent.current = { episodeId: selectedEpisode?.id, feedId: selectedFeed?.id };
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const controller = new AbortController();
+    let previous;
+    let inFlight = false;
+    async function check() {
+      if (document.hidden || inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        const { data } = await episodesApi.libraryRevision(controller.signal);
+        if (controller.signal.aborted || !data) return;
+        setDailyRevision(JSON.stringify(data.daily_reports));
+        const revision = JSON.stringify([data.episodes, data.feeds, data.transcripts]);
+        const changed = previous !== undefined && revision !== previous;
+        previous = revision;
+        if (!changed) return;
+        loadData();
+        const { episodeId, feedId } = selectedContent.current;
+        const refresh = async (id, get, update) => {
+          if (!id) return;
+          const response = await get(id);
+          if (!controller.signal.aborted) {
+            update(current => current?.id === id ? response.data : current);
+          }
+        };
+        await Promise.allSettled([
+          refresh(episodeId, episodesApi.get, setSelectedEpisode),
+          refresh(feedId, feedsApi.get, setSelectedFeed),
+        ]);
+      } catch {
+        // Keep the current view available during a disconnect and retry on the next poll.
+      } finally {
+        inFlight = false;
+      }
+    }
+    check();
+    const timer = setInterval(check, 10000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [currentUser?.id, loadData]);
 
   const handleTaskComplete = useCallback((tasks) => {
     if (tasks.some(task => ['refresh', 'fetch_transcripts', 'subscribe'].includes(task.type))) feedList.reload();
@@ -200,8 +257,12 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    audioRequest.current = null;
     setAuthToken(null);
     setCurrentUser(null);
+    setCurrentPlaying(null);
+    setEmbeddedPlayback(null);
+    setIsPlaying(false);
     setQueuedTask(null);
     feedList.clear();
     setSelectedEpisode(null);
@@ -237,11 +298,12 @@ export default function App() {
 
   // 定时读取已保存的数据（0 = 关闭），订阅源抓取由后端同步任务负责。
   useEffect(() => {
-    if (!autoRefreshMinutes) return;
-    const timer = setInterval(loadData, autoRefreshMinutes * 60 * 1000);
+    if (!currentUser?.id || !autoRefreshMinutes) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) loadData();
+    }, autoRefreshMinutes * 60 * 1000);
     return () => clearInterval(timer);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefreshMinutes]);
+  }, [autoRefreshMinutes, currentUser?.id, loadData]);
 
   const handleAddFeed = data => {
     if (data.task_id) setQueuedTask({ ...data, id: data.task_id });
@@ -277,7 +339,8 @@ export default function App() {
   };
 
   const updateBrowserPath = useCallback((path, { replace = false, state = {} } = {}) => {
-    if (!path || window.location.pathname === path || `${window.location.pathname}${window.location.search}` === path) return;
+    path = publicPath(path);
+    if (!path || `${window.location.pathname}${window.location.search}` === path) return;
     if (!replace) hasInAppNavigationRef.current = true;
     const method = replace ? 'replaceState' : 'pushState';
     window.history[method]({ appRoute: true, ...state }, '', path);
@@ -288,7 +351,7 @@ export default function App() {
     setBriefingState(previous => previous.periodType === context.periodType && previous.mode === context.mode ? previous : context);
   }, []);
   useEffect(() => {
-    if (!currentUser || !window.location.pathname.startsWith('/settings')) return;
+    if (!currentUser || !appPath(window.location.pathname).startsWith('/settings')) return;
     const stored = sessionStorage.getItem(`podmaster_settings_return:${currentUser.id}`);
     const context = stored ? JSON.parse(stored) : null;
     if (context) { setReturnContext(context); setViewMode(context.mode); }
@@ -308,14 +371,22 @@ export default function App() {
     setSettingsTab(tab); setView('settings'); setViewMode(originMode); setMobileSidebarOpen(false);
     updateBrowserPath(`/settings?section=${tab}&app_mode=${originMode}`, { replace, state: { view: 'settings', returnContext: origin } });
   }, [viewMode, returnContext, currentUser?.id, updateBrowserPath]);
-  const navigateToView = useCallback((nextView, { replace = false, path, mode } = {}) => {
+  const navigateToView = useCallback((nextView, { replace = false, path, mode, state } = {}) => {
     if (nextView === 'settings' || nextView === 'briefingSettings') { openSettings({ replace, ...(nextView === 'briefingSettings' ? { section: 'briefing', mode: 'ai-briefing' } : {}) }); return; }
     setActiveFeed(null); setSelectedFeed(null); setSelectedEpisode(null);
-    setView(nextView); setViewMode(mode || (nextView.startsWith('briefing') ? 'ai-briefing' : 'traditional'));
+    setView(nextView); setViewMode(mode || (nextView.startsWith('briefing') || nextView === 'qa' || nextView === 'daily' ? 'ai-briefing' : 'traditional'));
     const routePath = SIMPLE_VIEW_PATHS[nextView] || SIMPLE_VIEW_PATHS.workspace;
-    const nextPath = path || (nextView.startsWith('briefing') && window.location.pathname.startsWith('/briefing') ? `${routePath}${window.location.search}` : routePath);
-    updateBrowserPath(nextPath, { replace, state: { view: nextView } });
+    const nextPath = path || (nextView.startsWith('briefing') && appPath(window.location.pathname).startsWith('/briefing') ? `${routePath}${window.location.search}` : routePath);
+    updateBrowserPath(nextPath, { replace, state: { view: nextView, ...state } });
   }, [updateBrowserPath, openSettings]);
+  function openResearch(options = {}) {
+    const path = researchPath(options);
+    const next = { scope: readResearchScope(path.split('?')[1]), label: options.label, prompt: options.prompt };
+    setResearchLocation(next);
+    navigateToView('qa', { path, state: { research: next } });
+    setMobileSidebarOpen(false);
+  }
+
   const returnFromSettings = () => {
     const context = returnContext;
     if (!context) { navigateToView(viewMode === 'ai-briefing' ? 'briefing' : 'workspace'); return; }
@@ -379,7 +450,7 @@ export default function App() {
     try {
       const response = await episodesApi.get(episodeId);
       const episode = response.data || response;
-      if (currentUserIdRef.current !== owner || window.location.pathname !== episodePath(episodeId)) return;
+      if (currentUserIdRef.current !== owner || appPath(window.location.pathname) !== episodePath(episodeId)) return;
       setSelectedEpisode(episode);
       setEpisodeOpenVersion(version => version + 1);
       if (episode?.feed_id) setActiveFeed(episode.feed_id);
@@ -441,7 +512,19 @@ export default function App() {
       return;
     }
     if (route.view === 'settings') { const query = new URLSearchParams(window.location.search); openSettings({ replace, section: normalizeSettingsSection(route.section || query.get('section')), mode: route.mode || query.get('app_mode') || 'traditional' }); return; }
+    if (route.view === 'daily') {
+      const target = new URLSearchParams(window.location.search).get('date');
+      const context = readBriefingRoute(`?period_type=day&period_start=${encodeURIComponent(target || '')}`);
+      setBriefingNavigation(context);
+      navigateToView('briefing', { replace: true, path: briefingPath('reports', context) });
+      return;
+    }
     if (route.view.startsWith('briefing')) { const context = window.history.state?.briefingContext; setBriefingNavigation(context && context.owner === currentUser?.id ? { ...context, restore: true } : { ...readBriefingRoute(window.location.search) }); }
+    if (route.view === 'qa') {
+      setResearchLocation({ ...window.history.state?.research, scope: readResearchScope(window.location.search) });
+      navigateToView('qa', { replace, path: `/qa${window.location.search}` });
+      return;
+    }
     navigateToView(route.view, { replace });
   }, [navigateToView, openEpisode, openFeed, openSettings, currentUser?.id]);
 
@@ -517,10 +600,49 @@ export default function App() {
     }
   };
 
+  const waitForMacAudio = async (episode, position) => {
+    if (audioRequest.current?.episodeId === episode.id) return;
+    const request = { episodeId: episode.id };
+    audioRequest.current = request;
+    setIsPlaying(false);
+    setCurrentPlaying(null);
+    setEmbeddedPlayback(null);
+    setPlaybackNotice({ message: t('ui.macAudioPreparing') });
+    try {
+      const { data } = await episodesApi.download(episode.id);
+      while (audioRequest.current === request) {
+        const { data: latest } = await episodesApi.get(episode.id);
+        if (audioRequest.current !== request) return;
+        if (latest.local_audio_url) {
+          audioRequest.current = null;
+          handlePlay(latest, position);
+          return;
+        }
+        const { data: task } = await tasksApi.get(data.task_id);
+        if (['failed', 'cancelled'].includes(task.status)) break;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+    } catch {
+      // Keep the platform player available when the worker or download is unavailable.
+    }
+    if (audioRequest.current !== request) return;
+    audioRequest.current = null;
+    if (!openEmbeddedPlayback(episode, position)) {
+      setPlaybackNotice({ message: t('ui.audioIsUnavailableHereListenOnThe'), url: getExternalPlaybackUrl(episode, position) });
+    }
+  };
+
   // 播放控制函数
   const handlePlay = (episode, startSeconds) => {
     setPlaybackNotice(null);
-    if (currentPlaying?.id === episode.id) {
+    const position = getPlaybackPosition(episode, startSeconds);
+    if (!getPlayableAudioUrl(episode) && episode.guid?.startsWith('bilibili:')) {
+      waitForMacAudio(episode, position);
+      return;
+    }
+    audioRequest.current = null;
+    setEmbeddedPlayback(null);
+    if (currentPlaying?.id === episode.id && currentPlaying.playable_audio_url === getPlayableAudioUrl(episode)) {
       if (Number.isFinite(startSeconds) && startSeconds >= 0) {
         pendingPlaybackRef.current = { episodeId: episode.id, position: startSeconds };
         setIsPlaying(true);
@@ -535,11 +657,10 @@ export default function App() {
       handlePlayPause(!isPlaying);
     } else {
       // 切换episode前保存当前播放位置
-      if (currentPlaying && audioRef.current) {
+      if (currentPlaying && currentPlaying.id !== episode.id && audioRef.current) {
         savePlayPosition(currentPlaying.id, audioRef.current.currentTime);
       }
       // 重置位置记录
-      const position = getPlaybackPosition(episode, startSeconds);
       lastSavedPositionRef.current = position;
       pendingPlaybackRef.current = { episodeId: episode.id, position };
       // 播放新的episode
@@ -566,7 +687,22 @@ export default function App() {
     if (isPlaying) audioRef.current.play().catch(handlePlaybackRejected);
   };
 
+  const openEmbeddedPlayback = (episode, position) => {
+    const src = getEmbeddedPlaybackUrl(episode, position);
+    if (!src) return false;
+    setIsPlaying(false);
+    audioRef.current?.pause();
+    setPlaybackNotice(null);
+    setCurrentPlaying(null);
+    setEmbeddedPlayback({ src, title: episode.title, original: getExternalPlaybackUrl(episode, position) });
+    return true;
+  };
+
   const startReportPlayback = (episode, startSeconds) => {
+    if (episode.guid?.startsWith('bilibili:')) {
+      handlePlay(episode, startSeconds);
+      return;
+    }
     if (getPlayableAudioUrl(episode)) {
       handlePlay(episode, startSeconds);
       return;
@@ -581,6 +717,16 @@ export default function App() {
     const episode = await openEpisode(card.episode_id);
     if (episode) startReportPlayback(episode, card.start);
   };
+
+  async function listenInWorkspace(card) {
+    const owner = currentUserIdRef.current;
+    try {
+      const result = await episodesApi.get(card.episode_id);
+      if (currentUserIdRef.current === owner) startReportPlayback(result.data || result, card.start);
+    } catch (error) {
+      if (currentUserIdRef.current === owner) setActionNotice({ message: error.message || t('research.playError'), error: true });
+    }
+  }
 
   const handlePlayPause = (playing) => {
     setIsPlaying(playing);
@@ -606,6 +752,13 @@ export default function App() {
   const handleAudioError = () => {
     if (!currentPlaying) return;
 
+    const position = pendingPlaybackRef.current?.position ?? audioRef.current?.currentTime;
+    if (getEmbeddedPlaybackUrl(currentPlaying, position) && !currentPlaying.local_audio_url) {
+      waitForMacAudio(currentPlaying, position);
+      return;
+    }
+    if (openEmbeddedPlayback(currentPlaying, position)) return;
+
     const canFallbackToRemote =
       currentPlaying.playable_audio_url &&
       currentPlaying.audio_url &&
@@ -614,7 +767,6 @@ export default function App() {
     if (!canFallbackToRemote) {
       console.error('Audio playback failed:', currentPlaying.title || currentPlaying.id);
       setIsPlaying(false);
-      const position = pendingPlaybackRef.current?.position ?? audioRef.current?.currentTime;
       setPlaybackNotice({ message: t("ui.audioIsUnavailableHereListenOnThe"), url: getExternalPlaybackUrl(currentPlaying, position) });
       return;
     }
@@ -667,7 +819,7 @@ export default function App() {
         activeFeed={activeFeed}
         setActiveFeed={setActiveFeed}
         setSelectedFeed={setSelectedFeed}
-        setView={navigateToView}
+        setView={(next, options) => next === 'qa' ? openResearch() : navigateToView(next, options)}
         onAddFeed={handleAddFeed}
         onRefreshFeed={handleRefreshFeed}
         onDeleteFeed={handleDeleteFeed}
@@ -696,14 +848,31 @@ export default function App() {
         </div>
 
         <div className="app-page-content">
-        {/* AI简报模式 */}
-        {pageView.startsWith('briefing') ? (
+        {/* AI 问答 / AI简报模式 */}
+        {pageView === 'qa' ? (
+          <QaView
+            key={currentUser?.id}
+            currentUser={currentUser}
+            location={researchLocation}
+            onScope={openResearch}
+            onOpenEpisode={openEpisode}
+            onListen={listenInWorkspace}
+            onOpenBriefing={period => handleBriefingNavigate('reports', period?.type && period?.start ? {
+              periodType: period.type,
+              periodStart: period.start,
+              mode: period.mode || 'core',
+            } : {})}
+          />
+        ) : pageView.startsWith('briefing') ? (
           <BriefingReportsView
             key={currentUser.id}
             currentUser={currentUser}
+            dailyRevision={dailyRevision}
             feeds={feeds}
             onOpenEpisode={openEpisode}
             onListen={handleReportListen}
+            onOpenAsk={openResearch}
+            onDailyListen={listenInWorkspace}
             onOpenMenu={() => setMobileSidebarOpen(true)}
             hasPlayer={!!currentPlaying}
             section={view === 'briefingSettings' ? 'settings' : view === 'briefingSaved' ? 'saved' : 'reports'}
@@ -817,6 +986,7 @@ export default function App() {
               }
             }}
             onRefresh={loadData}
+            onOpenAsk={openResearch}
             onPlay={handlePlay}
           />
         )}
@@ -839,11 +1009,22 @@ export default function App() {
         </div>
       )}
 
+      {embeddedPlayback && (
+        <section aria-label={embeddedPlayback.title} className="fixed inset-x-3 bottom-4 z-[60] mx-auto max-w-2xl rounded-2xl border border-zinc-700 bg-zinc-950 p-3 shadow-2xl">
+          <div className="mb-2 flex items-center gap-3 text-sm">
+            <strong className="min-w-0 flex-1 truncate">{embeddedPlayback.title}</strong>
+            {embeddedPlayback.original && <a href={embeddedPlayback.original} target="_blank" rel="noopener noreferrer" className="text-indigo-300">{t("ui.openOriginalPlatform")}</a>}
+            <button type="button" onClick={() => setEmbeddedPlayback(null)}>{t("ui.close")}</button>
+          </div>
+          <iframe title={embeddedPlayback.title} src={embeddedPlayback.src} className="aspect-video w-full rounded-lg bg-black" allow="autoplay; encrypted-media; picture-in-picture" allowFullScreen />
+        </section>
+      )}
+
       {playbackNotice && (
         <div role="status" className={`app-notice fixed ${currentPlaying ? 'bottom-24' : 'bottom-4'} left-4 md:left-72 right-4 z-50 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm flex items-center gap-3 shadow-xl`}>
           <span className="flex-1">{playbackNotice.message}</span>
           {playbackNotice.url && <a href={playbackNotice.url} target="_blank" rel="noopener noreferrer" className="text-indigo-300 shrink-0">{t("ui.openOriginalPlatform")}</a>}
-          <button onClick={() => setPlaybackNotice(null)} aria-label={t("ui.dismissPlaybackNotice")} className="text-zinc-400">{t("ui.close")}</button>
+          <button onClick={() => { audioRequest.current = null; setPlaybackNotice(null); }} aria-label={t("ui.dismissPlaybackNotice")} className="text-zinc-400">{t("ui.close")}</button>
         </div>
       )}
 

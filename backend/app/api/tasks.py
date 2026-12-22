@@ -50,6 +50,10 @@ def list_tasks():
     db = get_db()
     page, per_page = get_pagination_params()
 
+    from ..services import remote_asr
+    if remote_asr.enabled():
+        remote_asr.reconcile_expired(db)
+
     # 构建查询条件
     query = _visible_task_query()
 
@@ -115,6 +119,10 @@ def get_task(task_id):
     """获取任务状态"""
     db = get_db()
 
+    from ..services import remote_asr
+    if remote_asr.enabled():
+        remote_asr.reconcile_expired(db)
+
     # 先从任务队列获取 (内存中的最新状态)
     task = task_queue.get_status(task_id)
 
@@ -137,7 +145,11 @@ def cancel_task(task_id):
     if not task or not _task_is_visible(task) or not _task_is_owned(task):
         return error_response("Task not found", "TASK_NOT_FOUND", 404)
 
-    success = task_queue.cancel(task_id)
+    if task.get('executor') == 'remote_asr':
+        from ..services.remote_asr import cancel
+        success = cancel(get_db(), task_id)
+    else:
+        success = task_queue.cancel(task_id)
 
     if not success:
         return error_response(
@@ -214,7 +226,7 @@ def _format_task(task: dict, target_maps: dict = None) -> dict:
         "type": task.get("task_type"),
         "status": task.get("status"),
         "can_cancel": (_task_is_owned(task) and current_user().get("role") in ("user", "admin")
-                       and task_queue.can_cancel(task.get("task_id"))),
+          and ((task.get('executor') == 'remote_asr' and task.get('status') in {'pending', 'processing'}) or task_queue.can_cancel(task.get("task_id")))),
         "report_period": task.get("report_period"),
         "report_context": task.get("report_context"),
         "progress": task.get("progress", 0),

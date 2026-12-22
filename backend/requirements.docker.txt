@@ -19,3 +19,7 @@ assemblyai==0.64.2
 yt-dlp==2026.8.19
 youtube-transcript-api==1.2.4
 curl-cffi==0.16.3
+
+# 本地 ASR 微服务客户端（vendored CapsWriter SDK）
+websockets>=15.0.1
+numpy>=2.0

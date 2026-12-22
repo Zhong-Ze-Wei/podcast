@@ -1,0 +1,59 @@
+.period-reader.studio-page { color: var(--studio-text); background: var(--studio-bg); }
+.period-reader .period-reader-frame { padding-bottom: 0; }
+.period-reader .period-reader-main { max-width: 1320px; padding: 27px clamp(24px, 4vw, 64px) 60px; margin-inline: auto; }
+.period-reader.br-has-player .period-reader-main { padding-bottom: 145px; }
+.period-topbar.studio-topbar { justify-content: flex-start; padding-right: 80px; }
+.period-topbar > button:last-child { margin-left: auto; }
+.period-reader .period-topbar :is(.studio-periods button, .studio-control),
+.period-reader .period-lead :is(.studio-control, .studio-primary) { font-size: 13px; }
+.period-edition-date { font-variant-numeric: tabular-nums; }
+.period-date-status { min-width: 64px; text-align: center; color: #c6b7e2; font-size: 12px; }
+.period-lead .daily-lead-copy { align-self: stretch; }
+.period-lead .period-lead-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.period-overview { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: clamp(20px, 2.8vw, 38px); border-left: 1px solid #36303e; background: #1b1922; }
+.period-index { margin: 9px 0 0; padding: 0; list-style: none; }
+.period-index li + li { border-top: 1px solid #38323f; }
+.period-index button { display: grid; grid-template-columns: min-content minmax(0, 1fr) min-content; align-items: start; gap: 11px; width: 100%; padding: 12px 0; text-align: left; line-height: 1.55; }
+.period-index button span { color: #bfaae7; font-size: 11px; line-height: 1.9; font-variant-numeric: tabular-nums; }
+.period-index button strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: #e0dbea; font-size: 14px; font-weight: 550; }
+.period-index button svg { margin-top: 3px; color: #a595c3; }
+.period-index button:hover strong { color: var(--studio-accent); }
+.period-overview-tools, .period-section-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.period-index + .period-overview-tools { margin-top: 14px; }
+.period-overview-tools button { white-space: normal; text-align: left; }
+.period-overview-tools svg { flex-shrink: 0; }
+.period-section-tabs { display: flex; gap: clamp(12px, 2.4vw, 30px); align-items: stretch; overflow-x: auto; border-bottom: 1px solid var(--studio-line); scrollbar-width: thin; }
+.period-section-tabs > button { display: flex; align-items: center; gap: 6px; border-bottom: 2px solid transparent; padding: 9px 2px 14px; color: var(--studio-muted); white-space: nowrap; font-size: 14px; }
+.period-section-tabs > button:focus-visible { outline-offset: -2px; }
+.period-section-tabs > button:hover { color: var(--studio-text); }
+.period-section-tabs > button[aria-selected="true"] { border-color: #bf9cff; color: var(--studio-accent); }
+.period-section-tabs > button span { border-radius: 12px; background: #25232c; padding: 1px 6px; color: #c3b5d9; font-size: 11px; font-variant-numeric: tabular-nums; }
+.period-section-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px 18px; flex-wrap: wrap; padding: 13px 0; }
+.period-section-count { color: var(--studio-muted); font-size: 13px; }
+.period-section-count strong { color: var(--studio-text); font-weight: 600; }
+.period-reader [data-item-id] { scroll-margin-top: 14px; }
+.period-reader [data-item-id]:focus-visible, .period-reader [role="tabpanel"]:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 3px; }
+.period-archive-group { margin-top: 16px; }
+.period-archive-group h3, .period-archive-group summary { padding: 6px 2px 8px; }
+.period-archive-group summary { display: flex; align-items: center; gap: 5px; }
+.period-archive-group[open] summary svg { rotate: 90deg; }
+.period-archive-group > button { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; width: 100%; padding: 11px 8px; border-bottom: 1px solid var(--studio-line); color: #e5deef; text-align: left; font-size: 14px; }
+.period-archive-group > button:hover, .period-archive-group > button[aria-current] { background: #282433; }
+.period-archive-group > button small, .period-archive-group > p { color: var(--studio-muted); font-size: 12px; }
+.period-archive-group > button svg { color: #b8a7db; }
+@container (max-width: 680px) {
+  .period-lead.daily-lead { grid-template-columns: 1fr; }
+  .period-overview { border-left: 0; border-top: 1px solid #36303e; }
+}
+@media (max-width: 767px) {
+  .period-reader .period-reader-main { padding: 20px 16px 42px; }
+  .period-topbar.studio-topbar { padding-right: 0; }
+  .period-topbar .studio-view-label { display: none; }
+  .period-masthead.daily-masthead { align-items: flex-end; flex-wrap: wrap; }
+  .period-edition-date { margin-left: auto; }
+  .period-index li { font-size: 13px; }
+}
+@media (max-width: 480px) {
+  .period-section-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 6px; }
+  .period-section-tabs > button { justify-content: center; padding: 9px 2px; text-align: center; white-space: normal; font-size: 12px; }
+}

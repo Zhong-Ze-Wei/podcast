@@ -358,6 +358,10 @@ def update_feed(feed_id):
     feed = db.feeds.find_one(owner_filter({"_id": oid}))
     if not feed:
         return error_response("Feed not found", "FEED_NOT_FOUND", 404)
+    actor = current_user()
+    if actor["role"] != "admin" and feed.get("owner_id") != current_owner_id():
+        return error_response("Only the source owner can modify it", "FEED_FORBIDDEN", 403)
+
 
     data = request.get_json() or {}
 
@@ -392,6 +396,10 @@ def delete_feed(feed_id):
     feed = db.feeds.find_one(owner_filter({"_id": oid}))
     if not feed:
         return error_response("Feed not found", "FEED_NOT_FOUND", 404)
+    actor = current_user()
+    if actor["role"] != "admin" and feed.get("owner_id") != current_owner_id():
+        return error_response("Only the source owner can modify it", "FEED_FORBIDDEN", 403)
+
 
     # 剧集及附属数据（字幕/摘要/个人状态）整体进垃圾箱：
     # 保留期内重新订阅同一来源可自动捞回，过期由后台定期物理清除
