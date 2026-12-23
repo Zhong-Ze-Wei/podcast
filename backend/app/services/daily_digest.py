@@ -217,11 +217,19 @@ class DailyDigest:
             except (ValueError, TypeError, OverflowError) as error:
                 logger.warning("节目简报 %s 数据异常 (%s)", day, type(error).__name__)
 
-    def archive(self):
+    def archive(self, now=None):
         entries = {item["date"]: item for item in self.editor.archive()}
         for doc in self.db.daily_digests.find({"episode_count": {"$gt": 0}}, {"date": 1, "episode_count": 1}):
             entries.setdefault(doc["date"], {"date": doc["date"], "digest_only": True,
                                              "episode_count": doc["episode_count"]})
+        # The date picker and the default reader must agree before the first tick.
+        local = _clock(now)
+        yesterday = default_report_date(local)
+        if yesterday not in entries:
+            issue = self._snapshot(yesterday, local)
+            if issue and issue["episode_count"]:
+                entries[yesterday] = {"date": yesterday, "digest_only": True,
+                                      "episode_count": issue["episode_count"]}
         return sorted(entries.values(), key=lambda row: row["date"], reverse=True)
 
     def read(self, day=None, now=None):

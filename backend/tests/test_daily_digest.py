@@ -203,6 +203,7 @@ def test_immediate_midnight_read_does_not_wait_for_a_worker_or_write():
     assert digest.read(now=now)["digest"]["episode_count"] == 3
     assert digest.read(DAY, now)["digest"]["items"]
     assert digest.live(now)["previous"]["state"] == "scheduled"
+    assert digest.archive(now)[0] == {"date": DAY, "digest_only": True, "episode_count": 3}
     assert not db.daily_digests.count_documents({})
 
 
