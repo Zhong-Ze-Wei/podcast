@@ -210,7 +210,7 @@ function PdfPreview({ report, pages, style, density, onDensityChange, onStyleCha
   </section></div>, document.body);
 }
 
-export default function BriefingReportsView({ currentUser, dailyRevision, feeds = [], onOpenEpisode, onListen, onDailyListen, onOpenAsk, onOpenMenu, hasPlayer = false, section = 'reports', navigation, onNavigationStateChange, onSectionChange }) {
+export default function BriefingReportsView({ currentUser, dailyRevision, feeds = [], onOpenEpisode, onListen, onDailyListen, onOpenAsk, onOpenMenu, onToday, hasPlayer = false, section = 'reports', navigation, onNavigationStateChange, onSectionChange }) {
   const { t } = useTranslation();
   const MODES = [
   { id: 'core', name: t("ui.keyTakeaways") }, { id: 'quotes', name: t("ui.selectedQuotations") },
@@ -592,7 +592,8 @@ export default function BriefingReportsView({ currentUser, dailyRevision, feeds 
   if (dailyReader) return <DailyReportsView
     key={periodScope.start || 'latest'}
     date={periodScope.start} revision={dailyRevision} userId={userId} canGenerate={currentUser?.role === 'admin'}
-    restoration={navigation?.restore ? navigation.scroll : null}
+    restoration={navigation?.restore ? { scroll: navigation.scroll, day: navigation.readingDate } : null}
+    onToday={onToday}
     onContext={onNavigationStateChange} onDate={date => onSectionChange('reports', { periodType: 'day', periodStart: date })}
     onPeriodType={switchPeriod} onOpenAsk={onOpenAsk} onOpenMenu={onOpenMenu}
     onOpenEpisode={onOpenEpisode} onListen={onDailyListen}

@@ -1,12 +1,18 @@
 {
-  "name": "PodMaster - Podcast Manager",
+  "name": "PodMaster",
   "short_name": "PodMaster",
-  "description": "播客/视频订阅、转录与 AI 摘要管理器",
+  "description": "随时读今天的播客简报、收听原节目、查阅往期日报。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#101016",
+  "theme_color": "#101016",
+  "lang": "zh-CN",
+  "shortcuts": [
+    { "name": "今日速览", "url": "./today" },
+    { "name": "最新日报", "url": "./briefing?period_type=day" },
+    { "name": "最近更新", "url": "./recent" }
+  ],
   "icons": [
     { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },

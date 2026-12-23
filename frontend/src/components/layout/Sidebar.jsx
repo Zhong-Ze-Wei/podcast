@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  LayoutGrid, Plus, Mic2, Briefcase,
+  LayoutGrid, Plus, Mic2, Briefcase, Radio,
   Star, RefreshCw, X, Trash2, MoreVertical, Edit3, Heart, Settings,
   Sparkles, List, CalendarDays, Clock, Youtube, Tv, Rss, MessageSquare
 } from 'lucide-react';
@@ -11,7 +11,7 @@ import useMediaQuery from '../../hooks/useMediaQuery';
 import useDialogFocus from '../../hooks/useDialogFocus';
 import LanguageSwitcher from '../common/LanguageSwitcher';
 import { feedsApi } from '../../services/api';
-import { readableSubscriptionUrl } from '../../utils/subscriptionTask';
+import { PHONE_LAYOUT } from '../../utils/mobileBrief';
 
 /**
  * Sidebar - 侧边栏组件
@@ -46,17 +46,13 @@ const Sidebar = ({
   onBriefingNavigate
 }) => {
   const { t } = useTranslation();
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [newFeedUrl, setNewFeedUrl] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [menuOpen, setMenuOpen] = useState(null);
   const [showNoteModal, setShowNoteModal] = useState(false);
   const [noteFeed, setNoteFeed] = useState(null);
   const [noteText, setNoteText] = useState('');
   const menuRef = useRef(null);
   const sidebarRef = useRef(null);
-  const mobile = useMediaQuery('(max-width: 767px)');
+  const mobile = useMediaQuery(PHONE_LAYOUT);
   useDialogFocus(sidebarRef, mobile && open, onClose);
 
   // 点击外部关闭菜单
@@ -69,24 +65,6 @@ const Sidebar = ({
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-
-  const handleAddFeed = async (e) => {
-    e.preventDefault();
-    if (!newFeedUrl.trim()) return;
-
-    setLoading(true);
-    setError('');
-    try {
-      const response = await feedsApi.create({ rss_url: newFeedUrl.trim(), asynchronous: true });
-      setShowAddModal(false);
-      setNewFeedUrl('');
-      if (onAddFeed) onAddFeed(response.data);
-    } catch (err) {
-      setError(err.message || t('feed.addFailed'));
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const handleRefresh = async (feedId) => {
     setMenuOpen(null);
@@ -177,10 +155,13 @@ const Sidebar = ({
         </div>
       </div>
 
+      <button type="button" onClick={() => { setView('today'); onClose(); }}
+        aria-current={currentView === 'today' ? 'page' : undefined}
+        className="today-nav-link"><Radio size={18} />{t('mobile.today')}</button>
       {viewMode === 'ai-briefing' ? <>
         <nav className="px-4 mb-4 space-y-1" aria-label={t("ui.aIBriefingNavigation")}>
           {[
-            { id: 'day', label: t("ui.daily"), icon: CalendarDays, section: 'reports', options: { periodType: 'day' }, active: currentView === 'briefing' && briefingState.periodType === 'day' },
+            { id: 'day', label: t("ui.daily"), icon: CalendarDays, section: 'reports', options: { periodType: 'day', periodStart: null }, active: currentView === 'briefing' && briefingState.periodType === 'day' },
             { id: 'week', label: t("ui.weekly"), icon: CalendarDays, section: 'reports', options: { periodType: 'week' }, active: currentView === 'briefing' && briefingState.periodType === 'week' },
             { id: 'month', label: t("ui.monthly"), icon: CalendarDays, section: 'reports', options: { periodType: 'month' }, active: currentView === 'briefing' && briefingState.periodType === 'month' },
             { id: 'saved', label: t("ui.savedBriefingItems"), icon: Heart, section: 'saved', active: currentView === 'briefingSaved' },
@@ -305,53 +286,12 @@ const Sidebar = ({
           <Settings size={14} /> {t('sidebar.settings')}
         </button>
         {viewMode !== 'ai-briefing' && <button
-          onClick={() => setShowAddModal(true)}
+          onClick={onAddFeed}
           className="flex items-center gap-2 text-zinc-400 hover:text-indigo-400 text-xs font-medium transition-colors w-full justify-center py-2 border border-zinc-800 rounded-lg hover:border-indigo-500/30 hover:bg-zinc-900"
         >
           <Plus size={14} /> {t('sidebar.addPodcast')}
         </button>}
       </div>
-
-      {showAddModal && (
-        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
-          <div className="bg-zinc-900 rounded-2xl p-6 w-96 border border-zinc-800">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-white">{t('feed.addTitle')}</h3>
-              <button onClick={() => setShowAddModal(false)} className="text-zinc-400 hover:text-white">
-                <X size={20} />
-              </button>
-            </div>
-            <form onSubmit={handleAddFeed}>
-              <input
-                type="url"
-                value={newFeedUrl}
-                onChange={(e) => setNewFeedUrl(e.target.value)}
-                onPaste={event => { const value = event.clipboardData.getData('text').trim(); if (/^https?:\/\//i.test(value)) { event.preventDefault(); setNewFeedUrl(readableSubscriptionUrl(value)); } }}
-                placeholder={t('feed.urlPlaceholder')}
-                className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500 mb-3"
-                required
-              />
-              {error && <p className="text-red-400 text-xs mb-3">{error}</p>}
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="flex-1 py-2 text-zinc-400 hover:text-white text-sm font-medium"
-                >
-                  {t('feed.cancel')}
-                </button>
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-sm font-medium disabled:opacity-50"
-                >
-                  {loading ? t('feed.adding') : t('feed.addFeed')}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* 备注模态框 */}
       {showNoteModal && noteFeed && (

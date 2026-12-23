@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 export function ListFilters({ query, onQuery, sort, onSort, readFilter, onReadFilter }) {
   const { t } = useTranslation();
-  return <div className="flex flex-wrap items-center gap-2">
+  return <div className="list-filters flex flex-wrap items-center gap-2">
     <label className="relative min-w-0 flex-1">
       <Search aria-hidden="true" size={15} className="pointer-events-none absolute left-3 top-3 text-zinc-500" />
       <input aria-label={t("ui.searchEpisodes")} type="search" value={query} onChange={event => onQuery(event.target.value)} placeholder={t("ui.searchEpisodes")} className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-2 pl-9 pr-3 text-sm text-zinc-200 focus:border-indigo-500 focus:outline-none sm:w-52" />

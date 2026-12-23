@@ -2,6 +2,7 @@ import { appPath } from './publicPath.js';
 
 export function parseAppPath(pathname) {
   const parts = appPath(pathname).split('/').filter(Boolean);
+  if (parts[0] === 'today') return { type: 'view', view: 'today' };
   if (parts[0] === 'episodes' && parts[1]) {
     return { type: 'episode', id: parts[1] };
   }

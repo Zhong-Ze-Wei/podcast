@@ -2,7 +2,7 @@ import { formatUiDate } from '../../utils/localization';
 import { useTranslation } from 'react-i18next';
 // -*- coding: utf-8 -*-
 import React, { useState } from 'react';
-import { Play, Star, Youtube, Tv } from 'lucide-react';
+import { Play, Star, Youtube, Tv, AudioLines } from 'lucide-react';
 import StatusBadge from '../common/StatusBadge';
 
 /**
@@ -28,7 +28,7 @@ const CoverImage = ({ src, alt, className = '' }) => {
         </div>
       );
     }
-    return <img src="/placeholder.png" alt={alt} className={className} />;
+    return <div className={`${className} episode-art`} aria-hidden="true"><AudioLines size={28} /></div>;
   }
   return (
     <img
@@ -44,19 +44,17 @@ const CoverImage = ({ src, alt, className = '' }) => {
 const EpisodeCard = ({ episode, onClick, onStar, onPlay, viewMode = 'grid', feedImage }) => {
   const { t, i18n } = useTranslation();
   // 获取封面图片：优先单集图片，fallback 到 feed 图片
-  const coverImage = episode.image || feedImage || '/placeholder.png';
+  const coverImage = episode.image || feedImage;
 
   // 网格视图 - 大封面卡片
   if (viewMode === 'grid') {
     return (
       <div
-        role="button" tabIndex={0} aria-label={t("ui.openValue", { value1: episode.title })} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onClick(episode); } }}
-        onClick={() => onClick(episode)}
-        className="group bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-2xl overflow-hidden transition-all duration-300 cursor-pointer flex flex-col hover:shadow-xl hover:shadow-black/50"
+        className="library-card episode-card group bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-2xl overflow-hidden transition-all duration-300 cursor-pointer flex flex-col hover:shadow-xl hover:shadow-black/50"
       >
         {/* 封面图片 - 使用 3:2 比例 */}
         <div className="relative aspect-[3/2] overflow-hidden">
-          <CoverImage src={coverImage} alt={episode.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
+          <CoverImage key={coverImage} src={coverImage} alt={episode.title} className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105" />
           {/* 悬停播放按钮 */}
           <div className="touch-play absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
             <button
@@ -78,7 +76,7 @@ const EpisodeCard = ({ episode, onClick, onStar, onPlay, viewMode = 'grid', feed
         <div className="p-4 flex flex-col flex-1">
           <div className="flex items-start justify-between gap-2 mb-2">
             <h3 className="text-sm font-semibold text-zinc-100 line-clamp-2 leading-snug group-hover:text-white flex-1">
-              {episode.title}
+              <button type="button" className="card-target" onClick={() => onClick(episode)} aria-label={t("ui.openValue", { value1: episode.title })}>{episode.title}</button>
             </h3>
             <button
               aria-label={episode.is_starred ? t("ui.unfavoriteEpisode") : t("ui.favoriteEpisode")} onClick={(e) => { e.stopPropagation(); onStar(episode); }}
@@ -104,13 +102,11 @@ const EpisodeCard = ({ episode, onClick, onStar, onPlay, viewMode = 'grid', feed
   // 列表视图 - 紧凑横向
   return (
     <div
-      role="button" tabIndex={0} aria-label={t("ui.openValue", { value1: episode.title })} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onClick(episode); } }}
-        onClick={() => onClick(episode)}
-      className="group flex items-center gap-4 p-3 bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-xl cursor-pointer transition-all"
+      className="library-card episode-card group flex items-center gap-4 p-3 bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-xl cursor-pointer transition-all"
     >
       {/* 封面缩略图 */}
       <div className="relative w-16 h-16 rounded-lg overflow-hidden flex-shrink-0">
-        <CoverImage src={coverImage} alt={episode.title} className="w-full h-full object-cover" />
+        <CoverImage key={coverImage} src={coverImage} alt={episode.title} className="w-full h-full object-cover" />
         {/* 悬停播放 */}
         <div className="touch-play absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
           <button
@@ -125,7 +121,7 @@ const EpisodeCard = ({ episode, onClick, onStar, onPlay, viewMode = 'grid', feed
       {/* 内容区 */}
       <div className="flex-1 min-w-0">
         <h3 className="text-sm font-medium text-zinc-100 truncate group-hover:text-white">
-          {episode.title}
+          <button type="button" className="card-target" onClick={() => onClick(episode)} aria-label={t("ui.openValue", { value1: episode.title })}>{episode.title}</button>
         </h3>
         <p className="text-xs text-indigo-400 mt-0.5">{episode.feed_title}</p>
         <p className="text-xs text-zinc-500 mt-1">
