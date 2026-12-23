@@ -43,7 +43,7 @@ async function fixture(route, state) {
   const path = url.pathname.slice('/podcast/'.length);
   if (!path.startsWith('api/')) {
     const name = path.match(/\.\w+$/) ? path : 'index.html';
-    if (name.startsWith('assets/') || ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'sw.js'].includes(name)) {
+    if (name.startsWith('assets/') || ['index.html', 'manifest.json', 'icon-192.png', 'icon-512.png', 'sw.js'].includes(name)) {
       return route.fulfill({ path: fileURLToPath(new URL(name, dist)) });
     }
     return route.fulfill({ status: 404 });
