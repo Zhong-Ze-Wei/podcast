@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 304" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2=".9" y2=".6">
+      <stop stop-color="#292663"/><stop offset=".52" stop-color="#5852b9"/><stop offset="1" stop-color="#a795ef"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".74" cy=".58" r=".46" gradientTransform="translate(0 -.46) scale(1 1.7)">
+      <stop stop-color="#ffcf99"/><stop offset=".42" stop-color="#ff98af" stop-opacity=".76"/><stop offset="1" stop-color="#ac7aca" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2=".25" y2="1">
+      <stop stop-color="#fff4d5"/><stop offset="1" stop-color="#ffc5a0"/>
+    </linearGradient>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop offset=".36" stop-color="#1b192c" stop-opacity="0"/><stop offset="1" stop-color="#1b192c"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1="0" y1=".5" x2="1" y2=".8">
+      <stop stop-color="#7971cf"/><stop offset=".77" stop-color="#9173c4"/><stop offset="1" stop-color="#5c4d97"/>
+    </linearGradient>
+    <path id="wave" d="M-5 182C76 221 134 241 224 226S341 148 451 156 591 244 687 225Q746 215 805 154" fill="none"/>
+    <path id="signal" d="M-10 202C66 213 113 162 191 172S379 270 478 250 648 162 718 175Q787 186 815 204" fill="none"/>
+    <path id="spark" d="M0-7Q0 0 6 0Q0 0 0 7Q0 0-6 0Q0 0 0-7" fill="#fff8e6"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H800V304H0Z"/>
+  <path fill="url(#light)" d="M0 0H800V304H0Z"/>
+  <g fill="#fff5e4"><circle cx="59" cy="43" r="1.7"/><circle cx="236" cy="108" r="2"/><circle cx="150" cy="135" r="1.3"/><circle cx="278" cy="38" r="1.6"/><circle cx="334" cy="72" r="2.1"/><circle cx="415" cy="34" r="1.3"/><circle cx="389" cy="109" r="1.9"/><circle cx="738" cy="42" r="1.3"/><circle cx="703" cy="109" r="1.5"/><circle cx="525" cy="28" r="1.5"/></g>
+  <use href="#spark" x="374" y="64"/><use href="#spark" x="254" y="80"/><use href="#spark" x="719" y="79"/><use href="#spark" x="488" y="92"/>
+  <g stroke="#ffe3d3" fill="none" opacity=".33">
+    <circle cx="590" cy="144" r="107"/><circle cx="590" cy="144" r="128"/><circle cx="590" cy="144" r="149"/>
+  </g>
+  <circle cx="590" cy="144" r="80" fill="url(#sun)"/>
+  <path fill="url(#ridge)" d="M0 120Q60 147 129 146C236 145 315 96 397 127S512 211 604 164 721 93 800 130V304H0Z"/>
+  <path fill="#544897" d="M0 146C108 144 118 211 240 177S377 123 470 165 588 224 670 170Q743 128 800 146V304H0Z"/>
+  <path fill="#38337f" d="M0 131C95 160 154 235 295 200S439 128 566 196Q669 240 800 149V304H0Z"/>
+  <path fill="#232043" d="M0 179Q85 129 184 184T371 238C504 227 560 186 651 206Q730 216 800 179V304H0Z"/>
+  <g stroke="#e6cdff" stroke-width="1.25" opacity=".56">
+    <use href="#wave"/><use href="#wave" y="8"/><use href="#wave" y="16"/><use href="#wave" y="24"/><use href="#wave" y="32"/><use href="#wave" y="40"/><use href="#wave" y="48"/><use href="#wave" y="56"/><use href="#wave" y="64"/>
+  </g>
+  <g opacity=".58" stroke="#a7a4ff">
+    <use href="#signal"/><use href="#signal" y="7"/><use href="#signal" y="14"/><use href="#signal" y="21"/><use href="#signal" y="28"/><use href="#signal" y="35"/><use href="#signal" y="42"/><use href="#signal" y="49"/>
+  </g>
+  <path fill="url(#fade)" d="M0 0H800V304H0Z"/>
+</svg>

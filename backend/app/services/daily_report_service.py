@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """按香港自然日编辑发现日报。共享订阅库，个人阅读进度独立。"""
 import hashlib
+import html
 import json
 import logging
 import re
@@ -32,6 +33,8 @@ MAX_EPISODES = 24
 
 
 def _plain(value, limit=None):
+    if not isinstance(value, str):
+        return ""
     text = re.sub(r"<[^>]+>", " ", value or "")
     text = re.sub(r"\s+", " ", text).strip()
     if limit and len(text) > limit:
@@ -39,13 +42,37 @@ def _plain(value, limit=None):
     return text
 
 
-def _as_hk(value):
-    if isinstance(value, datetime):
-        return value.replace(tzinfo=timezone.utc).astimezone(HONG_KONG) if value.tzinfo is None else value.astimezone(HONG_KONG)
+def _description(episode):
+    for key in ("summary", "content", "description"):
+        value = episode.get(key)
+        if isinstance(value, str):
+            text = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", html.unescape(value), flags=re.S | re.I)
+            text = _plain(re.sub(r"https?://[^\s<>]+", " ", text))
+            if text:
+                return text
+    return ""
+
+
+def _seconds(value):
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        duration = int(value)
+    except (ValueError, TypeError, OverflowError):
+        return 0
+    return duration if 0 < duration < 10**8 else 0
+
+
+def _enabled(db):
+    if has_app_context():
+        return is_ai_analysis_enabled()
+    config = db.settings.find_one({"_id": "ai_analysis"}) or {}
+    return bool(config.get("enabled", True))
+
+
+def _as_hk(value):
+    try:
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
         return parsed.replace(tzinfo=timezone.utc).astimezone(HONG_KONG) if parsed.tzinfo is None else parsed.astimezone(HONG_KONG)
-    except Exception:
+    except (OverflowError, ValueError, TypeError):
         return None
 
 
@@ -108,19 +135,20 @@ class DailyReportService:
     # 取材
     # ------------------------------------------------------------------
     def _feed_titles(self):
-        return {feed["_id"]: feed.get("title", "") for feed in self.db.feeds.find({}, {"title": 1})}
+        return {feed["_id"]: _plain(feed.get("title")) for feed in self.db.feeds.find({}, {"title": 1})}
 
     def _episode_material(self, episode, feed_titles):
         transcript = self.db.transcripts.find_one(
-            {"episode_id": episode["_id"]}, {"text": 1, "segments": 1, "updated_at": 1}
+            {"episode_id": episode["_id"]}, {"text": 1}
         )
         text = _plain((transcript or {}).get("text") or "")
-        summary = _plain(episode.get("summary") or episode.get("content") or "")
+        summary = _description(episode)
+        title = _plain(episode.get("title"))
         quality = None
         if text:
             from .transcript_quality_service import analyze_transcript
 
-            quality = analyze_transcript(text, episode.get("title", ""))
+            quality = analyze_transcript(text, title)
             if quality["status"] == "bad":
                 text = ""  # 坏稿不进日报，退回简介
         if not text and not summary:
@@ -129,11 +157,11 @@ class DailyReportService:
         body = text[:MAX_MATERIAL_CHARS] if text else summary[:MAX_MATERIAL_CHARS]
         return {
             "episode_id": str(episode["_id"]),
-            "title": episode.get("title", ""),
+            "title": title,
             "feed": feed_titles.get(episode.get("feed_id"), ""),
             "published": local.isoformat() if local else "",
             "time": local.strftime("%H:%M") if local else "",
-            "duration": int(episode.get("duration") or 0),
+            "duration": _seconds(episode.get("duration")),
             "summary": summary[:1200],
             "body": body,
             "has_transcript": bool(text),
@@ -141,22 +169,32 @@ class DailyReportService:
             "text_hash": hashlib.sha256((text or summary).encode("utf-8")).hexdigest(),
         }
 
-    def collect(self, date_str=None, max_episodes=MAX_EPISODES):
-        target = date_str or default_report_date()
-        feeds = self._feed_titles()
+    def day_episodes(self, target, feeds, *, through=None):
+        """The live reader and the nightly editor must agree on local midnight."""
         day_start = datetime.combine(datetime.fromisoformat(target).date(), time.min, tzinfo=HONG_KONG)
         day_end = day_start + timedelta(days=1)
-        materials = []
         # Mongo stores BSON dates as UTC. Also accept older ISO strings.
         query = {"feed_id": {"$in": list(feeds)}, "$or": [
             {"published": {"$gte": day_start.astimezone(timezone.utc).replace(tzinfo=None),
                            "$lt": day_end.astimezone(timezone.utc).replace(tzinfo=None)}},
-            {"published": {"$type": "string"}},
+            # ISO values with an offset can fall on an adjacent local day.
+            {"published": {"$type": "string", "$gte": (day_start.date() - timedelta(days=1)).isoformat(),
+                           "$lt": (day_end.date() + timedelta(days=1)).isoformat()}},
         ]}
-        for episode in self.db.episodes.find(query):
+        fields = {"feed_id": 1, "published": 1, "title": 1, "duration": 1, "summary": 1, "content": 1,
+                  "description": 1}
+        for episode in self.db.episodes.find(query, fields):
             local = _as_hk(episode.get("published"))
             if local is None or not (day_start <= local < day_end):
                 continue
+            if through is None or local <= through:
+                yield local, episode
+
+    def collect(self, date_str=None, max_episodes=MAX_EPISODES):
+        target = date_str or default_report_date()
+        feeds = self._feed_titles()
+        materials = []
+        for _, episode in self.day_episodes(target, feeds):
             material = self._episode_material(episode, feeds)
             if material:
                 materials.append(material)
@@ -530,11 +568,37 @@ def _eligible(existing, state, local, limit, cooldown):
             state.get("fingerprint") and not state.get("rechecked")
             and state.get("published_at") == existing.get("generated_at")
             and (existing["date"] < default_report_date(local) or local.hour >= 13)
-            and state.get("attempts", 0) < limit
+            and _attempts(existing, state) < limit
         )
-    attempts = state.get("attempts", existing.get("auto_attempts", 0))
-    last = state.get("attempted_at") or (existing.get("updated_at") if attempts else None)
-    return attempts < limit and (not last or local - _as_hk(last) >= timedelta(minutes=cooldown))
+    attempts = _attempts(existing, state)
+    if attempts >= limit:
+        return False
+    retry = next_retry_at(existing, state, cooldown)
+    return retry is None or local >= retry
+
+
+def _attempts(existing, state):
+    value = state.get("attempts")
+    if value is None:
+        value = existing.get("auto_attempts") or 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError, OverflowError):
+        return MAX_AUTO_DAILY_ATTEMPTS
+
+
+def next_retry_at(existing, state, cooldown=AUTO_DAILY_RETRY_COOLDOWN_MINUTES):
+    """Keep two of the four calls for the morning and the afternoon feed cycles."""
+    attempts = _attempts(existing, state)
+    last = _as_hk(state.get("attempted_at") or (existing.get("updated_at") if attempts else None))
+    if not last:
+        return None
+    retry = last + timedelta(minutes=cooldown)
+    target = existing.get("date") or state.get("_id")
+    if target and attempts in (2, 3):
+        morning = datetime.fromisoformat(target).date() + timedelta(days=1)
+        retry = max(retry, datetime.combine(morning, time(7 if attempts == 2 else 13), HONG_KONG))
+    return retry
 
 
 def _generate_day(db, day, local, limit, cooldown):
@@ -562,7 +626,7 @@ def _generate_day(db, day, local, limit, cooldown):
             if state["fingerprint"] == fingerprint or len(materials) < existing.get("episode_count", 0):
                 db.daily_report_runs.update_one(slot, {"$set": {"rechecked": True}})
                 return None
-        attempt = state.get("attempts", existing.get("auto_attempts", 0)) + 1
+        attempt = _attempts(existing, state) + 1
         # Reserve the attempt before upstream calls so crashes also respect the budget.
         db.daily_report_runs.update_one(slot, {"$set": {
             "attempts": attempt, "attempted_at": local.astimezone(timezone.utc).replace(tzinfo=None),
@@ -582,7 +646,7 @@ def generate_previous_day(db, now=None, *, retry_cooldown_minutes=AUTO_DAILY_RET
                           max_attempts=MAX_AUTO_DAILY_ATTEMPTS, lookback_days=1):
     """At most one issue per tick, prioritizing yesterday, with bounded catch-up."""
     local = _as_hk(now or datetime.now(HONG_KONG))
-    if not should_run_daily_report(local) or (has_app_context() and not is_ai_analysis_enabled()):
+    if not should_run_daily_report(local) or not _enabled(db):
         return None
     for age in range(1, min(lookback_days, BACKFILL_DAYS) + 1):
         day = (local.date() - timedelta(days=age)).isoformat()
@@ -590,6 +654,9 @@ def generate_previous_day(db, now=None, *, retry_cooldown_minutes=AUTO_DAILY_RET
             report = _generate_day(db, day, local, max_attempts, retry_cooldown_minutes)
         except ReportBusy:
             return None
+        except (ValueError, TypeError, OverflowError) as error:
+            logger.warning("日报 %s 数据格式异常 (%s)", day, type(error).__name__)
+            continue
         if report is not None:
             return report
     return None
@@ -602,12 +669,13 @@ def start_daily_report_scheduler(app):
     """One background thread per app. Restarts are covered by the persisted lease."""
     def run():
         import time as timer
+        from .daily_digest import run_daily_cycle
 
         timer.sleep(30)
         while True:
             try:
                 with app.app_context():
-                    report = generate_previous_day(app.db, lookback_days=BACKFILL_DAYS)
+                    report = run_daily_cycle(app.db)
                     if report:
                         logger.info("日报 %s %s，自动尝试 %d", report["date"],
                                     report["editions"]["beta1"]["status"], report["auto_attempts"])

@@ -206,6 +206,20 @@ completed 任务 7 天 TTL 自动清理；后端重启会把孤儿 running 任�
 | GET | `/insights/briefing/count` | 窗口内剧集统计（滑块预览用）：`{total, with_transcript, with_summary}`，零 LLM | 登录 |
 | GET | `/insights/briefing/export` | 导出 PDF | 登录 |
 
+## 今日速览和发现日报
+
+以下地址相对于 API 根路径，读取均需登录，简报和日报响应禁止缓存。自然日以 UTC+8 划分。
+
+| 请求 | 返回与行为 |
+|---|---|
+| `GET /daily-reports/live` | 当天节目按发布时间倒序排列，最多 120 期。返回 `date`、`as_of`、`episode_count`、`feed_count`、`items`、`arrivals`、`previous`、`refresh_enabled` 和 `interval_hours`。`as_of` 表示读取时间。今天才收录的旧节目另列在 `arrivals`，最多 12 期。 |
+| `GET /daily-reports?digest=1` | 选择最近可读的一期，可用 `date=YYYY-MM-DD` 固定日期。附 `delivery.state` 和可用的 `digest`。即使 AI 还在编辑或已暂停，也可直接读当日节目。 |
+| `GET /daily-reports/archive?digest=1` | `issues` 按日期合并已发布的 AI 日报和非空节目归档，同一天只出现一次。 |
+| `GET /daily-reports/pdf?date=YYYY-MM-DD` | 导出已发布的发现日报，无已发布版本时返回 404。 |
+| `POST /daily-reports/generate` | 管理员指定已结束的日期手动生成。正在编辑时返回 409，AI 已关闭时返回 423。 |
+
+省略 `digest=1` 时，日报与往期列表保持原来的编辑版语义。查看简报、刷新页面、切换日期都不会生成内容或触发抓取。
+
 ## 内容报告 — `/api/briefing-reports`
 
 前端 `/briefing` 使用五种不同内容模式，视觉风格独立切换，单篇解读仍留在AI模式；左侧导航保持原样。读取不触发 LLM，生成复用已校验的全文阅读与抽取记录。旧分类报告和原话精选接口保留兼容。

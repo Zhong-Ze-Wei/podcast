@@ -13,7 +13,7 @@ const ViewToolbar = ({
   const { t } = useTranslation();
 
   return (
-    <div className="sticky top-0 z-10 bg-zinc-950/95 backdrop-blur-sm px-4 md:px-8 py-4 border-b border-zinc-800/50">
+    <div className="view-toolbar sticky top-0 z-10 bg-zinc-950/95 backdrop-blur-sm px-4 md:px-8 py-4 border-b border-zinc-800/50">
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div className="min-w-0">
           <p className="text-sm font-medium text-zinc-300 truncate">{count}</p>
@@ -24,7 +24,7 @@ const ViewToolbar = ({
 
         <div className="flex flex-wrap items-center gap-3">
           {children}
-          <div className="flex bg-zinc-800 rounded-xl p-1">
+          <div className="view-mode flex bg-zinc-800 rounded-xl p-1">
             <button
               onClick={() => onViewModeChange && onViewModeChange('grid')}
               className={`p-2 rounded-lg transition-colors ${viewMode === 'grid' ? 'bg-zinc-700 text-white' : 'text-zinc-400 hover:text-white'}`}

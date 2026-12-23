@@ -5,6 +5,10 @@ import { dailyReportsApi } from '../../services/api';
 import { briefingPath, captureReadingPosition, restoreReadingPosition } from '../../utils/readingContext';
 import { appPath } from '../../utils/publicPath';
 import BriefingPeriodTabs from './BriefingPeriodTabs';
+import { dayContext } from '../../utils/mobileBrief';
+import useReadingScroll from '../../hooks/useReadingScroll';
+import useBriefRefresh from '../../hooks/useBriefRefresh';
+import { DeliveryNote, DigestList } from './TodayView';
 import './research-studio.css';
 
 function editionDate(date, locale) {
@@ -38,7 +42,7 @@ function Finding({ item, index, onOpenEpisode, onListen, onAsk }) {
   </article>;
 }
 
-export default function DailyReportsView({ date, revision, userId, canGenerate, restoration, onContext, onDate, onPeriodType, onOpenAsk, onOpenMenu, onOpenEpisode, onListen }) {
+export default function DailyReportsView({ date, revision, userId, canGenerate, restoration, onContext, onDate, onPeriodType, onOpenAsk, onOpenMenu, onOpenEpisode, onListen, onToday }) {
   const { t, i18n } = useTranslation();
   const [report, setReport] = useState(null);
   const [archive, setArchive] = useState([]);
@@ -49,7 +53,8 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState(false);
   const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, refresh] = useBriefRefresh();
+  const [generationError, setGenerationError] = useState(false);
   const [contentsOpen, setContentsOpen] = useState(() => window.matchMedia('(min-width: 768px)').matches);
   const reportRef = useRef(null);
   const scroll = useRef(null);
@@ -65,12 +70,15 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
   const currentIndex = archive.findIndex(issue => issue.date === issueDate);
   const older = archive.find(issue => issue.date < issueDate);
   const newer = archive.slice().reverse().find(issue => issue.date > issueDate);
-  const latest = currentIndex === 0 && !archiveLoading;
+  const latest = currentIndex === 0 && !archiveError;
+  const digest = report?.digest;
+  const archivedItems = <><DigestList items={digest?.items} title={t('mobile.archiveSources')}
+    onEpisode={onOpenEpisode} onListen={onListen} />
+    {digest?.episode_count > digest?.items?.length && <p className="daily-timing">{t('mobile.limited', { count: digest.items.length })}</p>}</>;
 
   useEffect(() => {
     const controller = new AbortController();
     setArchiveError(false);
-    setArchiveLoading(true);
     dailyReportsApi.archive(controller.signal)
       .then(response => { if (!controller.signal.aborted) setArchive(response.data?.issues || []); })
       .catch(() => { if (!controller.signal.aborted) setArchiveError(true); })
@@ -81,10 +89,10 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
   useEffect(() => {
     const controller = new AbortController();
     if (!reportRef.current) setLoading(true);
-    setError('');
-    dailyReportsApi.get(date || reportRef.current?.date, false, controller.signal)
+    dailyReportsApi.get(date, false, controller.signal)
       .then(response => {
         if (controller.signal.aborted) return;
+        setError('');
         reportRef.current = response.data;
         setReport(response.data);
       })
@@ -99,32 +107,33 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
     if (loading || !report) return;
     const position = restore.current;
     restore.current = null;
-    if (position) restoreReadingPosition(scroll.current, position);
+    if (position?.scroll && (!position.day || position.day === issueDate)) restoreReadingPosition(scroll.current, position.scroll);
     else scroll.current?.scrollTo({ top: 0 });
   }, [issueDate, loading]);
 
   function publishContext() {
-    const context = { owner: userId, periodType: 'day', periodStart: issueDate || null, mode: 'core', readingSource: null, reportScrollTop: 0, scroll: captureReadingPosition(scroll.current) };
+    const context = dayContext(date, userId, captureReadingPosition(scroll.current), issueDate);
     onContext?.(context);
     if (report && appPath(window.location.pathname) === '/briefing') {
       window.history.replaceState({ ...window.history.state, briefingContext: context }, '', briefingPath('reports', context));
     }
   }
-  useEffect(publishContext, [report, issueDate, userId]);
+  const onScroll = useReadingScroll(publishContext);
+  useEffect(publishContext, [report, issueDate, userId, date]);
 
   async function generate() {
     if (generation.current) return;
     const controller = new AbortController();
     generation.current = controller;
-    setGenerating(true); setError('');
+    setGenerating(true); setGenerationError(false);
     try {
       const response = await dailyReportsApi.get(issueDate, true, controller.signal);
       if (!controller.signal.aborted) {
-        if (response.data?.preserved_previous || response.data?.editions?.beta1?.status === 'degraded') setError(t('dailyReader.generationError'));
-        else setAttempt(value => value + 1);
+        if (response.data?.preserved_previous || response.data?.editions?.beta1?.status !== 'ready') setGenerationError(true);
+        refresh();
       }
     } catch {
-      if (!controller.signal.aborted) setError(t('dailyReader.generationError'));
+      if (!controller.signal.aborted) setGenerationError(true);
     } finally {
       if (!controller.signal.aborted) { generation.current = null; setGenerating(false); }
     }
@@ -156,12 +165,12 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
   }
 
   function selectDate(target) {
-    if (!target || target === issueDate || generating) return;
+    if (!target || generating) return;
     archiveDialog.current?.close();
-    onDate(target);
+    if (target !== issueDate || !date) onDate(target);
   }
 
-  return <div className="studio-page daily-reader custom-scrollbar" ref={scroll} onScroll={publishContext}>
+  return <div className="studio-page daily-reader custom-scrollbar" ref={scroll} onScroll={onScroll}>
     <div className="studio-frame">
       <header className="studio-topbar">
         <div className="studio-view-label">
@@ -187,7 +196,14 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
             </div>
           </div>
         </header>
-        {error && <p className="studio-error" role="alert">{error} <button className="studio-control" onClick={() => setAttempt(value => value + 1)}>{t('ui.reload2')}</button></p>}
+        <div className="daily-journey">
+          <button type="button" className="text-link" onClick={onToday}>{t('mobile.today')}<ArrowUpRight size={15} /></button>
+          {date && <button type="button" className="text-link" disabled={generating} onClick={() => onDate(null)}>
+            {t('mobile.follow')}<ArrowRight size={15} />
+          </button>}
+        </div>
+        {generationError && <p className="studio-error" role="alert">{t('dailyReader.generationError')}</p>}
+        {error && <p className="studio-error" role="alert">{error} <button className="studio-control" onClick={refresh}>{t('ui.reload2')}</button></p>}
         {loading ? <div className="daily-state" role="status">{t('dailyReader.loading')}</div> : ready ? <>
           <section className="daily-lead" aria-labelledby="daily-headline">
             <div className="daily-lead-copy">
@@ -221,13 +237,26 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
             <header><h2 id="daily-findings-title">{t('dailyReader.findings')}</h2><span>{t('dailyReader.sourceCount', { count: report.episode_count || 0 })}</span></header>
             {items.map((item, index) => <Finding key={index} item={item} index={index} onOpenEpisode={onOpenEpisode} onListen={onListen} onAsk={onOpenAsk} />)}
           </section>
+          {digest?.items?.length > 0 && <details className="daily-sources">
+            <summary>{t('mobile.archiveCount', { value: digest.episode_count })}<ChevronDown size={18} /></summary>
+            {archivedItems}
+          </details>}
+        </> : report?.delivery ? <>
+          <DeliveryNote delivery={report.delivery} />
+          {archivedItems}
+          {!digest?.items?.length && <div className="daily-state">
+            <CalendarDays size={26} />
+            <h2>{t('mobile.noIssue')}</h2>
+            {archive[0] && archive[0].date !== issueDate && <button className="studio-control" disabled={generating}
+              onClick={() => onDate(null)}>{t('dailyReader.readLatest')} <ArrowRight size={16} /></button>}
+          </div>}
         </> : !error && <section className="daily-state">
           <CalendarDays size={26} />
           <h2>{t(edition?.status === 'degraded' ? 'dailyReader.unfinished' : edition?.status === 'empty' ? 'dailyReader.noMaterials' : 'dailyReader.unpublished')}</h2>
           <p>{t('dailyReader.chooseAnother')}</p>
           {archive[0] && archive[0].date !== issueDate && <button className="studio-control" disabled={generating} onClick={() => selectDate(archive[0].date)}>{t('dailyReader.readLatest')} <ArrowRight size={16} /></button>}
         </section>}
-        {canGenerate && !loading && report && <footer className="daily-maintenance">
+        {canGenerate && !loading && report && !['open', 'paused', 'generating', 'no_episodes', 'no_text'].includes(report.delivery?.state) && <footer className="daily-maintenance">
           <button type="button" className="studio-control" onClick={generate} disabled={generating || !issueDate}><RefreshCw size={15} className={generating ? 'br-spinning' : ''} />{t(generating ? 'dailyReader.generating' : 'dailyReader.regenerate')}</button>
         </footer>}
       </main>
@@ -235,10 +264,10 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
     <dialog ref={archiveDialog} className="studio-dialog" onClose={() => archiveOpener.current?.focus()}>
       <header><h2>{t('dailyReader.archive')}</h2><button type="button" className="studio-control" onClick={() => archiveDialog.current.close()}>{t('dailyReader.close')}</button></header>
       <label className="daily-date-input">{t('dailyReader.specificDate')}<input type="date" value={issueDate} disabled={generating} onChange={event => selectDate(event.target.value)} /></label>
-      {archiveError ? <p className="studio-error">{t('dailyReader.archiveError')} <button className="studio-control" onClick={() => setAttempt(value => value + 1)}>{t('ui.reload2')}</button></p> : archiveLoading ? <p className="daily-archive-empty" role="status">{t('dailyReader.loading')}</p> : !archive.length && <p className="daily-archive-empty">{t('dailyReader.noIssues')}</p>}
+      {archiveError ? <p className="studio-error">{t('dailyReader.archiveError')} <button className="studio-control" onClick={refresh}>{t('ui.reload2')}</button></p> : archiveLoading ? <p className="daily-archive-empty" role="status">{t('dailyReader.loading')}</p> : !archive.length && <p className="daily-archive-empty">{t('dailyReader.noIssues')}</p>}
       <div className="daily-archive-list">
         {archive.map(issue => <button type="button" key={issue.date} disabled={generating} aria-current={issueDate === issue.date ? 'date' : undefined} onClick={() => selectDate(issue.date)}>
-          <time dateTime={issue.date}>{issue.date}</time><span>{issue.headline || t('dailyReader.title')}</span><ArrowUpRight size={15} />
+          <time dateTime={issue.date}>{issue.date}</time><span>{issue.headline || (issue.digest_only ? t('mobile.digestCount', { value: issue.episode_count }) : t('dailyReader.title'))}</span><ArrowUpRight size={15} />
         </button>)}
       </div>
     </dialog>

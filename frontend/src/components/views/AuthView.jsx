@@ -2,7 +2,9 @@ import { localizeUiMessage } from '../../utils/localization';
 // -*- coding: utf-8 -*-
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { LockKeyhole, Podcast, User, UserPlus } from 'lucide-react';
+import { LockKeyhole, Eye, EyeOff, User, UserPlus } from 'lucide-react';
+import { Brand } from '../layout/MobileHeader';
+import InstallApp from '../layout/InstallApp';
 import { authApi, setAuthToken } from '../../services/api';
 import LanguageSwitcher from '../common/LanguageSwitcher';
 
@@ -10,6 +12,7 @@ const AuthView = ({ onAuthenticated }) => {
   const { t } = useTranslation();
   const [mode, setMode] = useState('login');
   const [identity, setIdentity] = useState('');
+  const [visible, setVisible] = useState(false);
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -41,15 +44,12 @@ const AuthView = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center px-6">
-      <div className="absolute top-4 right-4"><LanguageSwitcher /></div>
+    <main className="auth-screen bg-zinc-950 text-zinc-100">
+      <div className="auth-tools"><InstallApp /><LanguageSwitcher /></div>
       <div className="w-full max-w-md">
-        <div className="mb-8">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-indigo-500/10 border border-indigo-500/30 mb-5">
-            <Podcast className="text-indigo-300" size={24} />
-          </div>
-          <h1 className="text-3xl font-semibold tracking-tight text-white">Podcast Manager</h1>
-          <p className="mt-2 text-sm text-zinc-400">{t('auth.subtitle')}</p>
+        <div className="auth-banner">
+          <h1><Brand /></h1>
+          <p>{t('mobile.welcome')}</p>
         </div>
         {notice && (
           <div className="mb-3 rounded-lg border border-green-700/40 bg-green-900/20 px-3 py-2 text-sm text-green-300">{localizeUiMessage(notice, t)}</div>
@@ -61,54 +61,65 @@ const AuthView = ({ onAuthenticated }) => {
             <button
               type="button"
               onClick={() => setMode('login')}
-              className={`flex-1 px-3 py-2 rounded-md text-sm transition-colors ${mode === 'login' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-300'}`}
+              className={`flex-1 px-3 py-2 rounded-md text-sm transition-colors ${mode === 'login' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-300'}`}
             >
               {t('auth.login')}
             </button>
             <button
               type="button"
               onClick={() => setMode('register')}
-              className={`flex-1 px-3 py-2 rounded-md text-sm transition-colors ${mode === 'register' ? 'bg-zinc-800 text-white' : 'text-zinc-500 hover:text-zinc-300'}`}
+              className={`flex-1 px-3 py-2 rounded-md text-sm transition-colors ${mode === 'register' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-300'}`}
             >
               {t('auth.register')}
             </button>
           </div>
 
-          <label className="block text-xs font-medium text-zinc-500 mb-2">{t('auth.identity')}</label>
+          <label htmlFor="account-identity" className="block text-sm font-medium text-zinc-300 mb-2">{t('auth.identity')}</label>
           <div className="relative mb-4">
-            <User size={16} className="absolute left-3 top-3 text-zinc-500" />
+            <User size={16} className="absolute left-3 top-3 text-zinc-400" />
             <input
+              id="account-identity"
+              name="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck="false"
               value={identity}
               onChange={(e) => setIdentity(e.target.value)}
               type="text"
               autoComplete="username"
               required
               className="w-full bg-zinc-950 border border-zinc-800 rounded-md pl-10 pr-3 py-2.5 text-sm text-white outline-none focus:border-indigo-500"
-              placeholder={mode === 'login' ? 'zz-home' : t('auth.identity')}
+              placeholder={t('auth.identity')}
             />
           </div>
 
-          <label className="block text-xs font-medium text-zinc-500 mb-2">{t('auth.password')}</label>
+          <label htmlFor="account-password" className="block text-sm font-medium text-zinc-300 mb-2">{t('auth.password')}</label>
           <div className="relative mb-4">
-            <LockKeyhole size={16} className="absolute left-3 top-3 text-zinc-500" />
+            <LockKeyhole size={16} className="absolute left-3 top-3 text-zinc-400" />
             <input
+              id="account-password"
+              name="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              type="password"
+              type={visible ? 'text' : 'password'}
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               minLength={mode === 'login' ? 1 : 8}
               required
               className="w-full bg-zinc-950 border border-zinc-800 rounded-md pl-10 pr-3 py-2.5 text-sm text-white outline-none focus:border-indigo-500"
-              placeholder={t('auth.passwordPlaceholder')}
+              placeholder={t(mode === 'login' ? 'auth.password' : 'auth.passwordPlaceholder')}
             />
+            <button type="button" className="auth-reveal" onClick={() => setVisible(value => !value)}
+              aria-label={t(visible ? 'mobile.hidePassword' : 'mobile.showPassword')}>
+              {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
           </div>
 
-          <p className="mb-4 text-xs leading-5 text-zinc-500">
+          <p className="mb-4 text-xs leading-5 text-zinc-400">
             {mode === 'register' ? t('auth.firstUserAdminHint') : t('auth.noAccountHint')}
           </p>
 
           {error && (
-            <div className="mb-4 text-sm text-red-300 bg-red-950/40 border border-red-900/60 rounded-md px-3 py-2">
+            <div role="alert" className="mb-4 text-sm text-red-300 bg-red-950/40 border border-red-900/60 rounded-md px-3 py-2">
               {localizeUiMessage(error, t)}
             </div>
           )}
@@ -123,7 +134,7 @@ const AuthView = ({ onAuthenticated }) => {
           </button>
         </form>
       </div>
-    </div>
+    </main>
   );
 };
 

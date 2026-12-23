@@ -16,7 +16,7 @@ const api = axios.create({
   }
 });
 
-const TOKEN_KEY = 'podcast_auth_token';
+export const TOKEN_KEY = 'podcast_auth_token';
 
 export const getAuthToken = () => localStorage.getItem(TOKEN_KEY);
 
@@ -55,7 +55,14 @@ api.interceptors.response.use(
       }
       console.info(`${resourceType} not yet available (will be created when generated)`);
     } else if (status === 401) {
-      setAuthToken(null);
+      // A late request from an earlier session must never sign out a newer one.
+      const current = getAuthToken();
+      const sent = error.config?.headers?.Authorization;
+      if (current ? sent === `Bearer ${current}` : !sent) {
+        setAuthToken(null);
+        if (!url.startsWith('/auth/')) window.dispatchEvent(new Event('podcast:session-expired'));
+      }
+      return Promise.reject({ ...data, httpStatus: status });
     } else {
       console.error('API Error:', data.message || data);
     }
@@ -117,7 +124,7 @@ export const briefingReportsApi = {
 export const authApi = {
   register: (data) => api.post('/auth/register', data),
   login: (data) => api.post('/auth/login', data),
-  me: () => api.get('/auth/me')
+  me: signal => api.get('/auth/me', { signal, timeout: 12000 })
 };
 
 // Admin API
@@ -238,10 +245,11 @@ export const insightsApi = {
 };
 
 export const dailyReportsApi = {
+  live: signal => api.get('/daily-reports/live', { signal, timeout: 20_000 }),
   get: (date, force = false, signal) => force
     ? api.post('/daily-reports/generate', { date }, { signal, timeout: 180000 })
-    : api.get('/daily-reports', { params: { ...(date && { date }) }, signal }),
-  archive: signal => api.get('/daily-reports/archive', { signal }),
+    : api.get('/daily-reports', { params: { digest: 1, ...(date && { date }) }, signal, timeout: 20_000 }),
+  archive: signal => api.get('/daily-reports/archive', { params: { digest: 1 }, signal, timeout: 20_000 }),
   pdf: (date, lang, signal) => api.get('/daily-reports/pdf', { params: { date, lang }, responseType: 'blob', timeout: 60_000, signal }),
 };
 

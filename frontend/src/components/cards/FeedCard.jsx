@@ -16,9 +16,7 @@ const FeedCard = ({ feed, onClick, onRefresh, viewMode = 'grid' }) => {
   if (viewMode === 'grid') {
     return (
       <div
-        role="button" tabIndex={0} aria-label={t("ui.openValue", { value1: feed.title })} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onClick(feed); } }}
-        onClick={() => onClick(feed)}
-        className="group bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-2xl overflow-hidden transition-all duration-300 cursor-pointer flex flex-col hover:shadow-xl hover:shadow-black/50"
+        className="library-card feed-card group bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-2xl overflow-hidden transition-all duration-300 cursor-pointer flex flex-col hover:shadow-xl hover:shadow-black/50"
       >
         {/* 封面图片 - 使用 3:2 比例 */}
         <div className="relative aspect-[3/2] overflow-hidden">
@@ -41,13 +39,13 @@ const FeedCard = ({ feed, onClick, onRefresh, viewMode = 'grid' }) => {
         {/* 信息区 */}
         <div className="p-4 flex flex-col flex-1">
           <h3 className="text-sm font-semibold text-zinc-100 line-clamp-2 leading-snug group-hover:text-white mb-1">
-            {feed.title}
+            <button type="button" className="card-target" onClick={() => onClick(feed)} aria-label={t("ui.openValue", { value1: feed.title })}>{feed.title}</button>
           </h3>
           <p className="text-xs text-indigo-400 font-medium mb-2">{feed.author || t('feed.unknownAuthor')}</p>
           <p className="text-xs text-zinc-500 line-clamp-2 flex-1">{getFeedDescription(feed) || t('episode.noDescription')}</p>
           <div className="flex items-center justify-between text-xs text-zinc-500 mt-3 pt-2 border-t border-zinc-800/50">
             <span className="flex items-center gap-1.5">
-              <Rss size={12} /> {feed.language || 'Unknown'}
+              <Rss size={12} /> {feed.language || feed.type?.toUpperCase() || 'RSS'}
             </span>
             <button
               aria-label={t("ui.refreshValue", { value1: feed.title })} onClick={(e) => { e.stopPropagation(); onRefresh(feed.id); }}
@@ -64,9 +62,7 @@ const FeedCard = ({ feed, onClick, onRefresh, viewMode = 'grid' }) => {
   // 列表视图
   return (
     <div
-      role="button" tabIndex={0} aria-label={t("ui.openValue", { value1: feed.title })} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onClick(feed); } }}
-        onClick={() => onClick(feed)}
-      className="group flex items-center gap-4 p-3 bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-xl cursor-pointer transition-all"
+      className="library-card feed-card group flex items-center gap-4 p-3 bg-zinc-900/40 border border-zinc-800/50 hover:bg-zinc-800/60 hover:border-zinc-700/80 rounded-xl cursor-pointer transition-all"
     >
       {/* 封面缩略图 */}
       <div className="relative w-16 h-16 rounded-lg overflow-hidden flex-shrink-0">
@@ -81,11 +77,11 @@ const FeedCard = ({ feed, onClick, onRefresh, viewMode = 'grid' }) => {
       {/* 内容区 */}
       <div className="flex-1 min-w-0">
         <h3 className="text-sm font-medium text-zinc-100 truncate group-hover:text-white">
-          {feed.title}
+          <button type="button" className="card-target" onClick={() => onClick(feed)} aria-label={t("ui.openValue", { value1: feed.title })}>{feed.title}</button>
         </h3>
-        <p className="text-xs text-indigo-400 mt-0.5">{feed.author || t('feed.unknownAuthor')}</p>
-        <p className="text-xs text-zinc-500 mt-1">
-          {feed.episode_count} {t('episode.episodes')} - {feed.language || 'Unknown'}
+        {feed.author && <p className="text-xs text-indigo-300 mt-0.5 truncate">{feed.author}</p>}
+        <p className="text-xs text-zinc-400 mt-1">
+          {feed.episode_count} {t('episode.episodes')}{feed.language ? ' · ' + feed.language : ''}
         </p>
       </div>
 
@@ -93,7 +89,7 @@ const FeedCard = ({ feed, onClick, onRefresh, viewMode = 'grid' }) => {
       <div className="flex items-center gap-3 flex-shrink-0">
         <button
           aria-label={t("ui.refreshValue", { value1: feed.title })} onClick={(e) => { e.stopPropagation(); onRefresh(feed.id); }}
-          className="p-1.5 rounded-lg text-zinc-600 hover:text-indigo-400 transition-colors"
+          className="p-3 rounded-lg text-zinc-400 hover:text-indigo-300 transition-colors"
         >
           <RefreshCw size={16} />
         </button>

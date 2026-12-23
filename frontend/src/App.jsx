@@ -2,8 +2,8 @@ import { localizeUiMessage } from './utils/localization';
 // -*- coding: utf-8 -*-
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw } from 'lucide-react';
-import { authApi, feedsApi, episodesApi, tasksApi, setAuthToken } from './services/api';
+import { Plus, RefreshCw } from 'lucide-react';
+import { authApi, feedsApi, episodesApi, tasksApi, setAuthToken, getAuthToken, TOKEN_KEY } from './services/api';
 import {
   AUTO_REFRESH_KEY,
   TASK_POLL_KEY,
@@ -12,16 +12,11 @@ import {
 } from './components/views/settings/AppSettingsPanel';
 // Layout components
 import Sidebar from './components/layout/Sidebar';
-import MobileHeader from './components/layout/MobileHeader';
-// View components
-import EpisodeDetailView from './components/views/EpisodeDetailView';
-import FeedDetailView from './components/views/FeedDetailView';
-import FavoritesView from './components/views/FavoritesView';
-import WorkspaceView from './components/views/WorkspaceView';
+import MobileHeader, { MobileDock } from './components/layout/MobileHeader';
+import TodayView from './components/views/TodayView';
+import { PHONE_LAYOUT, phoneLanding } from './utils/mobileBrief';
+import ViewBoundary, { LoadMessage } from './components/common/ViewBoundary';
 import RecentUpdatesView from './components/views/RecentUpdatesView';
-import SettingsView from './components/views/SettingsView';
-import BriefingReportsView from './components/views/BriefingReportsView';
-import QaView from './components/views/QaView';
 import { getEmbeddedPlaybackUrl, getExternalPlaybackUrl, getPlaybackPosition } from './utils/briefingPlayback';
 import { readResearchScope, researchPath } from "./utils/researchRoute";
 import { parseAppPath } from './utils/appRoutes';
@@ -30,6 +25,7 @@ import { readBriefingRoute, briefingPath, settingsReturnContext, mergeBriefingNa
 import { createFeedRefreshAction } from './utils/taskActions';
 import AuthView from './components/views/AuthView';
 // Card components
+import AddFeedDialog from './components/layout/AddFeedDialog';
 import FeedCard from './components/cards/FeedCard';
 // Common components
 import LanguageSwitcher from './components/common/LanguageSwitcher';
@@ -41,6 +37,14 @@ import PlayerBar from './components/player/PlayerBar';
 // Task components
 import TaskPanel from './components/tasks/TaskPanel';
 import { TasksProvider } from './components/tasks/TasksContext';
+
+const EpisodeDetailView = React.lazy(() => import('./components/views/EpisodeDetailView'));
+const BriefingReportsView = React.lazy(() => import('./components/views/BriefingReportsView'));
+const SettingsView = React.lazy(() => import('./components/views/SettingsView'));
+const QaView = React.lazy(() => import('./components/views/QaView'));
+const FeedDetailView = React.lazy(() => import('./components/views/FeedDetailView'));
+const WorkspaceView = React.lazy(() => import('./components/views/WorkspaceView'));
+const FavoritesView = React.lazy(() => import('./components/views/FavoritesView'));
 
 // 旧的 section 名兼容：设置标签重排后链接与书签仍然可用
 const SETTINGS_SECTION_ALIASES = {
@@ -56,6 +60,7 @@ function normalizeSettingsSection(section) {
 }
 
 const SIMPLE_VIEW_PATHS = {
+  today: '/today',
   list: '/episodes',
   workspace: '/workspace',
   favorites: '/favorites',
@@ -78,6 +83,30 @@ function feedPath(id) {
 }
 
 export default function App() {
+  // Remount all readers and the player at an account boundary. Old requests
+  // can only settle against the unmounted session, never the next account.
+  const [session, setSession] = useState({ id: 0, signedOut: false });
+  useEffect(() => {
+    const reset = () => {
+      const signedOut = !getAuthToken();
+      window.history.replaceState({ appRoute: true }, '', publicPath('/'));
+      setSession(old => ({ id: old.id + 1, signedOut }));
+    };
+    const storage = event => {
+      if (event.storageArea !== localStorage || (event.key !== TOKEN_KEY && event.key !== null)) return;
+      reset();
+    };
+    window.addEventListener('storage', storage);
+    window.addEventListener('podcast:session-expired', reset);
+    return () => {
+      window.removeEventListener('storage', storage);
+      window.removeEventListener('podcast:session-expired', reset);
+    };
+  }, []);
+  return <AppSession key={session.id} signedOut={session.signedOut} />;
+}
+
+function AppSession({ signedOut }) {
   const { t } = useTranslation();
   const [view, setView] = useState('workspace'); // list | feedDetail | detail | workspace
   const [previousView, setPreviousView] = useState('workspace'); // 记录进入详情页之前的视图，用于返回
@@ -88,6 +117,7 @@ export default function App() {
   const [returnContext, setReturnContext] = useState(null);
   const [settingsTab, setSettingsTab] = useState('general');
   const [briefingState, setBriefingState] = useState({ periodType: 'week', mode: 'core' });
+  const [addOpen, setAddOpen] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false); // 'traditional' | 'ai-briefing'
   const [activeFeed, setActiveFeed] = useState(null);
   const [selectedFeed, setSelectedFeed] = useState(null); // 用于FeedDetailView
@@ -97,11 +127,12 @@ export default function App() {
   const [currentPlaying, setCurrentPlaying] = useState(null);
   const [embeddedPlayback, setEmbeddedPlayback] = useState(null);
   const audioRequest = useRef(null);
+  const pendingListen = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(!signedOut);
   const [currentUser, setCurrentUser] = useState(null);
-  const [episodeViewMode, setEpisodeViewMode] = useState('grid'); // grid | list
+  const [episodeViewMode, setEpisodeViewMode] = useState(() => window.matchMedia(PHONE_LAYOUT).matches ? 'list' : 'grid');
   const audioRef = useRef(null);
   const pendingPlaybackRef = useRef(null);
   const reportPlaybackRef = useRef(null);
@@ -234,40 +265,50 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', visible);
   }, [currentUser?.id, loadData]);
 
+  const [sessionError, setSessionError] = useState(false);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const retrySession = useCallback(() => {
+    setAuthLoading(true);
+    setSessionError(false);
+    setSessionAttempt(value => value + 1);
+  }, []);
   useEffect(() => {
-    let mounted = true;
-    authApi.me()
-      .then((response) => {
-        if (!mounted) return;
-        const payload = response.data || response;
-        setCurrentUser(payload.user);
+    if (signedOut) return;
+    const controller = new AbortController();
+    authApi.me(controller.signal)
+      .then(response => {
+        if (!controller.signal.aborted) setCurrentUser((response.data || response).user);
       })
-      .catch(() => {
-        if (!mounted) return;
-        setCurrentUser(null);
+      .catch(error => {
+        if (controller.signal.aborted) return;
+        if (error?.httpStatus === 401) setCurrentUser(null);
+        else setSessionError(true);
       })
       .finally(() => {
-        if (mounted) setAuthLoading(false);
+        if (!controller.signal.aborted) setAuthLoading(false);
       });
-    return () => { mounted = false; };
-  }, []);
+    return () => controller.abort();
+  }, [sessionAttempt, signedOut]);
+  useEffect(() => {
+    if (!sessionError) return;
+    window.addEventListener('online', retrySession);
+    return () => window.removeEventListener('online', retrySession);
+  }, [sessionError, retrySession]);
 
   const handleAuthenticated = (user) => {
     setCurrentUser(user);
   };
 
-  const handleLogout = () => {
+  useEffect(() => () => {
+    pendingListen.current?.abort();
     audioRequest.current = null;
+    currentUserIdRef.current = null;
+  }, []);
+
+  const handleLogout = () => {
+    sessionStorage.removeItem(`podmaster_settings_return:${currentUser.id}`);
     setAuthToken(null);
-    setCurrentUser(null);
-    setCurrentPlaying(null);
-    setEmbeddedPlayback(null);
-    setIsPlaying(false);
-    setQueuedTask(null);
-    feedList.clear();
-    setSelectedEpisode(null);
-    setSelectedFeed(null);
-    setActiveFeed(null);
+    window.dispatchEvent(new Event('podcast:session-expired'));
   };
 
   // 自动刷新间隔（分钟，来自 localStorage）
@@ -354,7 +395,8 @@ export default function App() {
     if (!currentUser || !appPath(window.location.pathname).startsWith('/settings')) return;
     const stored = sessionStorage.getItem(`podmaster_settings_return:${currentUser.id}`);
     const context = stored ? JSON.parse(stored) : null;
-    if (context) { setReturnContext(context); setViewMode(context.mode); }
+    setReturnContext(context);
+    if (context) setViewMode(context.mode);
     const query = new URLSearchParams(window.location.search);
     setSettingsTab(normalizeSettingsSection(query.get('section')));
     if (query.get('app_mode') === 'ai-briefing') setViewMode('ai-briefing');
@@ -495,6 +537,11 @@ export default function App() {
   const pageView = view === 'settings' ? (returnContext?.view || 'workspace') : view;
 
   const applyCurrentPath = useCallback((replace = true) => {
+    if (phoneLanding(appPath(window.location.pathname), window.matchMedia(PHONE_LAYOUT).matches,
+      navigator.standalone || window.matchMedia('(display-mode: standalone)').matches)) {
+      navigateToView('today', { replace: true });
+      return;
+    }
     const route = parseAppPath(window.location.pathname);
     if (route.type === 'episode') {
       const query = new URLSearchParams(window.location.search);
@@ -634,6 +681,7 @@ export default function App() {
 
   // 播放控制函数
   const handlePlay = (episode, startSeconds) => {
+    pendingListen.current?.abort();
     setPlaybackNotice(null);
     const position = getPlaybackPosition(episode, startSeconds);
     if (!getPlayableAudioUrl(episode) && episode.guid?.startsWith('bilibili:')) {
@@ -720,11 +768,16 @@ export default function App() {
 
   async function listenInWorkspace(card) {
     const owner = currentUserIdRef.current;
+    pendingListen.current?.abort();
+    const request = new AbortController();
+    pendingListen.current = request;
     try {
-      const result = await episodesApi.get(card.episode_id);
-      if (currentUserIdRef.current === owner) startReportPlayback(result.data || result, card.start);
+      const result = await episodesApi.get(card.episode_id, { signal: request.signal, timeout: 20_000 });
+      if (!request.signal.aborted && currentUserIdRef.current === owner) startReportPlayback(result.data || result, card.start);
     } catch (error) {
-      if (currentUserIdRef.current === owner) setActionNotice({ message: error.message || t('research.playError'), error: true });
+      if (!request.signal.aborted && currentUserIdRef.current === owner) setActionNotice({ message: error.message || t('research.playError'), error: true });
+    } finally {
+      if (pendingListen.current === request) pendingListen.current = null;
     }
   }
 
@@ -732,7 +785,7 @@ export default function App() {
     setIsPlaying(playing);
     if (audioRef.current) {
       if (playing) {
-        audioRef.current.play().catch(err => console.error('Play failed:', err));
+        audioRef.current.play().catch(handlePlaybackRejected);
       } else {
         // 暂停时保存播放位置
         if (currentPlaying) {
@@ -794,11 +847,13 @@ export default function App() {
     );
   }
 
+  if (sessionError) return <LoadMessage overlay retry={retrySession} />;
+
   if (!currentUser) {
     return <AuthView onAuthenticated={handleAuthenticated} />;
   }
 
-  if (loading && feeds.length === 0) {
+  if (loading && feeds.length === 0 && pageView !== 'today' && !pageView.startsWith('briefing')) {
     return (
       <div className="flex h-screen items-center justify-center bg-black text-zinc-100">
         <div className="text-center">
@@ -809,6 +864,19 @@ export default function App() {
     );
   }
 
+  const readDaily = date => handleBriefingNavigate('reports', { periodType: 'day', periodStart: date || null, restore: false });
+  const phoneNavigate = key => {
+    setMobileSidebarOpen(false);
+    if (key === 'briefing') readDaily();
+    else if (key === 'qa') openResearch();
+    else if (key === pageView) {
+      document.querySelector('.app-page-content [data-page-scroll], .app-page-content .custom-scrollbar')?.scrollTo({ top: 0 });
+    } else navigateToView(key);
+  };
+  const back = ['qa', 'feedDetail'].includes(pageView) ? () => {
+    if (hasInAppNavigationRef.current) window.history.back();
+    else navigateToView(pageView === 'feedDetail' ? 'list' : 'today', { replace: true });
+  } : null;
   return (
     <TasksProvider key={currentUser.id} pollIntervalMs={taskPollSeconds * 1000} onTaskComplete={handleTaskComplete} onTaskProgress={handleTaskProgress} queuedTask={queuedTask}>
     <div className="app-shell flex bg-black text-zinc-100 font-sans selection:bg-indigo-500/30 overflow-hidden" style={{ '--player-height': currentPlaying ? 'var(--player-size)' : '0px' }}>
@@ -820,7 +888,7 @@ export default function App() {
         setActiveFeed={setActiveFeed}
         setSelectedFeed={setSelectedFeed}
         setView={(next, options) => next === 'qa' ? openResearch() : navigateToView(next, options)}
-        onAddFeed={handleAddFeed}
+        onAddFeed={() => { setMobileSidebarOpen(false); setAddOpen(true); }}
         onRefreshFeed={handleRefreshFeed}
         onDeleteFeed={handleDeleteFeed}
         onStarFeed={handleStarFeed}
@@ -836,20 +904,24 @@ export default function App() {
       />
 
       {mobileSidebarOpen && (
-        <div className="fixed inset-0 bg-black/60 z-30 md:hidden" onClick={() => setMobileSidebarOpen(false)} />
+        <div className="nav-shade fixed inset-0 bg-black/60 z-30 md:hidden" onClick={() => setMobileSidebarOpen(false)} />
       )}
 
       <div className="app-main flex-1 flex flex-col min-w-0 bg-black relative">
-        <MobileHeader mode={viewMode} onOpenMenu={() => setMobileSidebarOpen(true)} onOpenTasks={() => setTaskOpenRequest(value => value + 1)} />
+        <MobileHeader back={back} onOpenMenu={() => setMobileSidebarOpen(true)} onOpenTasks={() => setTaskOpenRequest(value => value + 1)} />
         <div className="absolute top-0 left-0 w-full h-96 bg-indigo-900/10 pointer-events-none blur-3xl rounded-full translate-y-[-50%]"></div>
 
-        <div className="absolute top-4 right-8 z-20 hidden md:block">
+        <div className="desktop-locale absolute top-4 right-8 z-20 hidden md:block">
           <LanguageSwitcher />
         </div>
 
         <div className="app-page-content">
-        {/* AI 问答 / AI简报模式 */}
-        {pageView === 'qa' ? (
+        <ViewBoundary key={pageView}>
+        {pageView === 'today' ? (
+          <TodayView key={currentUser.id} owner={currentUser.id} revision={`${refreshVersion}:${dailyRevision}`}
+            onListen={listenInWorkspace} onEpisode={openEpisode} onDaily={readDaily}
+            onRecent={() => navigateToView('recent')} onAsk={openResearch} />
+        ) : pageView === 'qa' ? (
           <QaView
             key={currentUser?.id}
             currentUser={currentUser}
@@ -873,6 +945,7 @@ export default function App() {
             onListen={handleReportListen}
             onOpenAsk={openResearch}
             onDailyListen={listenInWorkspace}
+            onToday={() => navigateToView('today')}
             onOpenMenu={() => setMobileSidebarOpen(true)}
             hasPlayer={!!currentPlaying}
             section={view === 'briefingSettings' ? 'settings' : view === 'briefingSaved' ? 'saved' : 'reports'}
@@ -881,7 +954,7 @@ export default function App() {
             onSectionChange={handleBriefingNavigate}
           />
         ) : pageView === 'list' ? (
-          <div className="flex-1 overflow-y-auto custom-scrollbar z-10">
+          <div className="subscriptions-page flex-1 overflow-y-auto custom-scrollbar z-10">
             <div className="px-4 md:px-8 py-6 border-b border-zinc-800 bg-zinc-900/20">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -902,6 +975,9 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex gap-3">
+                  <button type="button" className="subscribe-action" onClick={() => setAddOpen(true)}>
+                    <Plus size={19} />{t('sidebar.addPodcast')}
+                  </button>
                   <button
                     onClick={() => loadData()}
                     aria-label={t("ui.refreshPageData")}
@@ -990,8 +1066,10 @@ export default function App() {
             onPlay={handlePlay}
           />
         )}
+        </ViewBoundary>
         </div>
       </div>
+      <MobileDock view={pageView} onNavigate={phoneNavigate} />
 
       {/* 隐藏的audio元素 */}
       <audio
@@ -1033,6 +1111,14 @@ export default function App() {
         isPlaying={isPlaying}
         onPlayPause={handlePlayPause}
         onSeek={handleSeek}
+        onEpisode={openEpisode}
+        onStop={() => {
+          pendingListen.current?.abort();
+          audioRequest.current = null;
+          pendingPlaybackRef.current = null;
+          handlePlayPause(false);
+          setCurrentPlaying(null);
+        }}
         audioRef={audioRef}
       />
 
@@ -1051,13 +1137,16 @@ export default function App() {
       />
     </div>
     {view === 'settings' && (
+      <ViewBoundary overlay>
       <SettingsView
         onBack={returnFromSettings}
         initialTab={settingsTab}
         currentUser={currentUser}
         onLogout={handleLogout}
       />
+      </ViewBoundary>
     )}
+    {addOpen && <AddFeedDialog onAddFeed={handleAddFeed} onClose={() => setAddOpen(false)} />}
     </TasksProvider>
   );
 }
