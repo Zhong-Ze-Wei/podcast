@@ -180,3 +180,69 @@ def test_late_source_reaches_archive_without_overwriting_manual_publication(monk
     doc = DailyDigest(db).read(DAY, MIDNIGHT + timedelta(hours=14))
     assert doc["generated_at"] == manual["generated_at"] and doc["episode_count"] == 2
     assert doc["digest"]["episode_count"] == 3
+
+
+def test_no_blank_hijacks_latest_issue_even_when_yesterday_had_no_releases():
+    db = setup_db()
+    older_day = "2026-11-04"
+    db.daily_reports.insert_one({"date": older_day, "schema": 2, "editions": {
+        "beta1": {"status": "ready", "headline": "An actual issue", "items": [{"title": "a"}]}}})
+    db.episodes._data = []
+    digest = DailyDigest(db)
+    digest.archive_recent(MIDNIGHT)
+    assert digest.read(now=MIDNIGHT)["date"] == older_day
+    assert [d["date"] for d in digest.archive()] == [older_day]
+    assert not digest.live(MIDNIGHT)["previous"]["archived"]
+    assert digest.read(DAY, MIDNIGHT + timedelta(hours=1))["delivery"]["state"] == "no_episodes"
+
+
+def test_immediate_midnight_read_does_not_wait_for_a_worker_or_write():
+    db = setup_db()
+    digest = DailyDigest(db)
+    now = MIDNIGHT + timedelta(seconds=1)
+    assert digest.read(now=now)["digest"]["episode_count"] == 3
+    assert digest.read(DAY, now)["digest"]["items"]
+    assert digest.live(now)["previous"]["state"] == "scheduled"
+    assert not db.daily_digests.count_documents({})
+
+
+def test_dirty_feed_and_non_numeric_durations_cannot_hide_valid_episodes(monkeypatch):
+    db = setup_db()
+    db.feeds._data[0]["title"] = {"localized": "title"}
+    db.episodes._data[0].update(duration="45:30", title=["title"], summary=123)
+    db.episodes._data[1].update(duration=float("inf"), summary=False, content=["bad"], description="Older field")
+    db.episodes._data[2].update(summary="https://example.org/path", duration="N/A")
+    db.transcripts._data[0]["text"] = {"text": "wrong"}
+    db.transcripts._data[1]["text"] = None
+    db.transcripts._data[2]["text"] = 100
+    digest = DailyDigest(db)
+    assert digest.live(NOON)["episode_count"] == 3
+    assert [item["body"] for item in daily.DailyReportService(db).collect(DAY)[1]] == ["Older field"]
+    monkeypatch.setattr(daily.DailyReportService, "_chat_json", lambda self, prompt: fake_llm(prompt))
+    assert run_daily_cycle(db, MIDNIGHT + timedelta(minutes=10))["episode_count"] == 1
+
+
+def test_transcript_fallback_does_one_projected_read_for_all_missing_descriptions(monkeypatch):
+    db = setup_db()
+    for ep in db.episodes._data:
+        ep.update(summary="", content="")
+    query = Mock(wraps=db.transcripts.find)
+    monkeypatch.setattr(db.transcripts, "find", query)
+    live = DailyDigest(db).live(NOON)
+    assert {i["kind"] for i in live["items"]} == {"transcript"}
+    assert query.call_count == 1
+    assert "segments" not in query.call_args.args[1]
+
+
+def test_ai_disabled_outside_flask_and_manual_replacement_remain_final(monkeypatch):
+    db = setup_db()
+    db.settings.insert_one({"_id": "ai_analysis", "enabled": False})
+    chat = Mock(side_effect=fake_llm)
+    monkeypatch.setattr(daily.DailyReportService, "_chat_json", chat)
+    assert run_daily_cycle(db, MIDNIGHT + timedelta(minutes=8)) is None and not chat.called
+    db.settings.update_one({"_id": "ai_analysis"}, {"$set": {"enabled": True}})
+    assert run_daily_cycle(db, MIDNIGHT + timedelta(minutes=13))
+    manual = daily.DailyReportService(db).get(DAY, force=True)
+    db.transcripts._data[0]["text"] += " new material"
+    assert run_daily_cycle(db, MIDNIGHT + timedelta(hours=14)) is None
+    assert daily.DailyReportService(db).read(DAY)["generated_at"] == manual["generated_at"]

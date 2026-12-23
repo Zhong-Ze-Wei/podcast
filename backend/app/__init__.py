@@ -178,6 +178,7 @@ def ensure_indexes(db):
     except Exception:
         pass
     db.transcripts.create_index([("owner_id", 1), ("episode_id", 1)], unique=True)
+    db.transcripts.create_index([("episode_id", 1), ("_id", -1)])
     db.transcripts.create_index("owner_id")
 
     # summaries索引 - 需要先删除旧的唯一索引（如果存在）
