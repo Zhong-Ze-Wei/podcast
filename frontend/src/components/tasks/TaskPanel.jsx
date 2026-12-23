@@ -7,6 +7,7 @@ import {
   AlertCircle, Loader2, Activity, Clock3, Grip, ChevronRight, FileText
 } from 'lucide-react';
 import useMediaQuery from '../../hooks/useMediaQuery';
+import { PHONE_LAYOUT } from '../../utils/mobileBrief';
 import useDialogFocus from '../../hooks/useDialogFocus';
 import { shouldAutoOpenTaskPanel } from '../../utils/taskPanelPolicy';
 import { useTasks } from './TasksContext';
@@ -139,7 +140,7 @@ const TaskPanel = ({
   const { activeTasks, historyTasks: allHistoryTasks, error: requestError, cancel, refresh, autoRefreshDaily } = useTasks();
   const historyCutoff = Date.now() - historyWindowMinutes * 60 * 1000;
   const historyTasks = allHistoryTasks.filter(task => task.completed_at && new Date(task.completed_at).getTime() > historyCutoff);
-  const mobile = useMediaQuery('(max-width: 767px)');
+  const mobile = useMediaQuery(PHONE_LAYOUT);
   const [isOpen, setIsOpen] = useState(defaultOpen && !mobile);
   const panelRef = useRef(null);
   const [activeTab, setActiveTab] = useState('active');

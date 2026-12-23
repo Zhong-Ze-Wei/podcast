@@ -16,7 +16,7 @@ const api = axios.create({
   }
 });
 
-const TOKEN_KEY = 'podcast_auth_token';
+export const TOKEN_KEY = 'podcast_auth_token';
 
 export const getAuthToken = () => localStorage.getItem(TOKEN_KEY);
 
@@ -57,9 +57,10 @@ api.interceptors.response.use(
     } else if (status === 401) {
       // A late request from an earlier session must never sign out a newer one.
       const current = getAuthToken();
-      if (current && error.config?.headers?.Authorization === `Bearer ${current}`) {
+      const sent = error.config?.headers?.Authorization;
+      if (current ? sent === `Bearer ${current}` : !sent) {
         setAuthToken(null);
-        if (!url.startsWith('/auth/')) window.location.reload();
+        if (!url.startsWith('/auth/')) window.dispatchEvent(new Event('podcast:session-expired'));
       }
       return Promise.reject({ ...data, httpStatus: status });
     } else {

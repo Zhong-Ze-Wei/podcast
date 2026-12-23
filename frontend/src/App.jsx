@@ -3,7 +3,7 @@ import { localizeUiMessage } from './utils/localization';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw } from 'lucide-react';
-import { authApi, feedsApi, episodesApi, tasksApi, setAuthToken } from './services/api';
+import { authApi, feedsApi, episodesApi, tasksApi, setAuthToken, getAuthToken, TOKEN_KEY } from './services/api';
 import {
   AUTO_REFRESH_KEY,
   TASK_POLL_KEY,
@@ -83,6 +83,30 @@ function feedPath(id) {
 }
 
 export default function App() {
+  // Remount all readers and the player at an account boundary. Old requests
+  // can only settle against the unmounted session, never the next account.
+  const [session, setSession] = useState({ id: 0, signedOut: false });
+  useEffect(() => {
+    const reset = () => {
+      const signedOut = !getAuthToken();
+      window.history.replaceState({ appRoute: true }, '', publicPath('/'));
+      setSession(old => ({ id: old.id + 1, signedOut }));
+    };
+    const storage = event => {
+      if (event.storageArea !== localStorage || (event.key !== TOKEN_KEY && event.key !== null)) return;
+      reset();
+    };
+    window.addEventListener('storage', storage);
+    window.addEventListener('podcast:session-expired', reset);
+    return () => {
+      window.removeEventListener('storage', storage);
+      window.removeEventListener('podcast:session-expired', reset);
+    };
+  }, []);
+  return <AppSession key={session.id} signedOut={session.signedOut} />;
+}
+
+function AppSession({ signedOut }) {
   const { t } = useTranslation();
   const [view, setView] = useState('workspace'); // list | feedDetail | detail | workspace
   const [previousView, setPreviousView] = useState('workspace'); // 记录进入详情页之前的视图，用于返回
@@ -103,9 +127,10 @@ export default function App() {
   const [currentPlaying, setCurrentPlaying] = useState(null);
   const [embeddedPlayback, setEmbeddedPlayback] = useState(null);
   const audioRequest = useRef(null);
+  const pendingListen = useRef(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authLoading, setAuthLoading] = useState(!signedOut);
   const [currentUser, setCurrentUser] = useState(null);
   const [episodeViewMode, setEpisodeViewMode] = useState(() => window.matchMedia(PHONE_LAYOUT).matches ? 'list' : 'grid');
   const audioRef = useRef(null);
@@ -248,6 +273,7 @@ export default function App() {
     setSessionAttempt(value => value + 1);
   }, []);
   useEffect(() => {
+    if (signedOut) return;
     const controller = new AbortController();
     authApi.me(controller.signal)
       .then(response => {
@@ -262,7 +288,7 @@ export default function App() {
         if (!controller.signal.aborted) setAuthLoading(false);
       });
     return () => controller.abort();
-  }, [sessionAttempt]);
+  }, [sessionAttempt, signedOut]);
   useEffect(() => {
     if (!sessionError) return;
     window.addEventListener('online', retrySession);
@@ -273,20 +299,16 @@ export default function App() {
     setCurrentUser(user);
   };
 
-  const handleLogout = () => {
+  useEffect(() => () => {
+    pendingListen.current?.abort();
     audioRequest.current = null;
+    currentUserIdRef.current = null;
+  }, []);
+
+  const handleLogout = () => {
+    sessionStorage.removeItem(`podmaster_settings_return:${currentUser.id}`);
     setAuthToken(null);
-    setCurrentUser(null);
-    setAddOpen(false);
-    setMobileSidebarOpen(false);
-    setCurrentPlaying(null);
-    setEmbeddedPlayback(null);
-    setIsPlaying(false);
-    setQueuedTask(null);
-    feedList.clear();
-    setSelectedEpisode(null);
-    setSelectedFeed(null);
-    setActiveFeed(null);
+    window.dispatchEvent(new Event('podcast:session-expired'));
   };
 
   // 自动刷新间隔（分钟，来自 localStorage）
@@ -373,7 +395,8 @@ export default function App() {
     if (!currentUser || !appPath(window.location.pathname).startsWith('/settings')) return;
     const stored = sessionStorage.getItem(`podmaster_settings_return:${currentUser.id}`);
     const context = stored ? JSON.parse(stored) : null;
-    if (context) { setReturnContext(context); setViewMode(context.mode); }
+    setReturnContext(context);
+    if (context) setViewMode(context.mode);
     const query = new URLSearchParams(window.location.search);
     setSettingsTab(normalizeSettingsSection(query.get('section')));
     if (query.get('app_mode') === 'ai-briefing') setViewMode('ai-briefing');
@@ -658,6 +681,7 @@ export default function App() {
 
   // 播放控制函数
   const handlePlay = (episode, startSeconds) => {
+    pendingListen.current?.abort();
     setPlaybackNotice(null);
     const position = getPlaybackPosition(episode, startSeconds);
     if (!getPlayableAudioUrl(episode) && episode.guid?.startsWith('bilibili:')) {
@@ -744,11 +768,16 @@ export default function App() {
 
   async function listenInWorkspace(card) {
     const owner = currentUserIdRef.current;
+    pendingListen.current?.abort();
+    const request = new AbortController();
+    pendingListen.current = request;
     try {
-      const result = await episodesApi.get(card.episode_id);
-      if (currentUserIdRef.current === owner) startReportPlayback(result.data || result, card.start);
+      const result = await episodesApi.get(card.episode_id, { signal: request.signal, timeout: 20_000 });
+      if (!request.signal.aborted && currentUserIdRef.current === owner) startReportPlayback(result.data || result, card.start);
     } catch (error) {
-      if (currentUserIdRef.current === owner) setActionNotice({ message: error.message || t('research.playError'), error: true });
+      if (!request.signal.aborted && currentUserIdRef.current === owner) setActionNotice({ message: error.message || t('research.playError'), error: true });
+    } finally {
+      if (pendingListen.current === request) pendingListen.current = null;
     }
   }
 
@@ -1084,6 +1113,7 @@ export default function App() {
         onSeek={handleSeek}
         onEpisode={openEpisode}
         onStop={() => {
+          pendingListen.current?.abort();
           audioRequest.current = null;
           pendingPlaybackRef.current = null;
           handlePlayPause(false);

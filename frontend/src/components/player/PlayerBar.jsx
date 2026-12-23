@@ -62,7 +62,8 @@ export default function PlayerBar({ episode, isPlaying, onPlayPause, onSeek, aud
       {seek}
       <label className="player-volume"><Volume2 size={18} aria-hidden="true" /><input type="range" aria-label={t('ui.volume')} min="0" max="1" step="0.05" value={volume} onChange={event => setVolume(Number(event.target.value))} /></label>
     </section>
-    <dialog ref={sheet} className="phone-sheet now-playing" aria-labelledby="player-track">
+    <dialog ref={sheet} className="phone-sheet now-playing" aria-labelledby="player-track"
+      onClick={event => { if (event.target === sheet.current) sheet.current.close(); }}>
       <div>
         <header>
           <button type="button" onClick={() => sheet.current.close()} aria-label={t('mobile.minimize')}><ChevronDown /></button>

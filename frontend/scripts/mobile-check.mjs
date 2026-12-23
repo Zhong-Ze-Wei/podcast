@@ -60,7 +60,10 @@ async function fixture(route, state) {
   if (path === 'api/tasks') return list([]);
   if (path === 'api/episodes/library-revision' || path === 'api/library-revision') return send({ episodes: state.revision, daily_reports: state.latest });
   if (path === 'api/episodes') return list(episodes);
-  if (/^api\/episodes\/e\d+$/.test(path)) return send(episodes.find(ep => ep.id === path.split('/').pop()));
+  if (/^api\/episodes\/e\d+$/.test(path)) {
+    if (state.holdFirst && path.endsWith('/e0')) await state.holdFirst;
+    return send(episodes.find(ep => ep.id === path.split('/').pop()));
+  }
   if (path === 'api/sample.wav') return route.fulfill({ body: sample, contentType: 'audio/wav', headers: { 'Accept-Ranges': 'bytes' } });
   if (path === 'api/daily-reports/live') {
     if (!state.auth) return route.fulfill({ status: 401, json: {} });
@@ -116,10 +119,21 @@ async function check(browser, engine, width, height, language, journeys) {
     if (phone) {
       assert.equal(new URL(page.url()).pathname, '/podcast/today');
       assert.ok((await page.locator('.app-sidebar').boundingBox()).x < -200);
+      assert.equal(await page.locator('.task-launcher').isVisible(), false);
+      assert.ok(await page.locator('.phone-dock button').last().evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }));
     }
     await shot('today');
     if (!journeys) return;
     if (phone) {
+      await page.locator('.mobile-app-header > button').nth(-2).click();
+      await page.locator('.task-panel[role=dialog]').waitFor();
+      const tasks = await page.locator('.task-panel').boundingBox();
+      assert.ok(tasks.height >= height - 2);
+      await page.keyboard.press('Escape');
+      await page.locator('.task-panel[role=dialog]').waitFor({ state: 'hidden' });
       await page.locator('.mobile-app-header .phone-install').click();
       await shot('install');
       await page.locator('.install-sheet header button').click();
@@ -130,6 +144,7 @@ async function check(browser, engine, width, height, language, journeys) {
     }
     await page.locator('.cover-play').click();
     await page.locator('.player-bar').waitFor();
+    if (phone) assert.equal(await page.locator('.player-volume').isVisible(), false);
     await shot('mini');
     await page.locator('.player-title').click();
     await page.locator('.now-playing[open]').waitFor();
@@ -142,6 +157,20 @@ async function check(browser, engine, width, height, language, journeys) {
     await page.waitForFunction(() => document.querySelector('audio').currentTime >= 29);
     await page.locator('.now-playing header button').last().click();
     await page.locator('.player-bar').waitFor({ state: 'detached' });
+    if (width === 390) {
+      let release;
+      state.holdFirst = new Promise(resolve => { release = resolve; });
+      const started = page.waitForRequest('**/api/episodes/e0');
+      await page.locator('.cover-play').click();
+      await started;
+      await page.locator('.listen-circle').first().click();
+      await page.locator('.player-title').filter({ hasText: items[1].title }).waitFor();
+      release();
+      await page.locator('.player-title').click();
+      await page.locator('#player-track').filter({ hasText: items[1].title }).waitFor();
+      await page.locator('.now-playing header button').last().click();
+      await page.locator('.player-bar').waitFor({ state: 'detached' });
+    }
     state.offline = true;
     await page.locator('.refresh-brief').click();
     await page.locator('.brief-error').waitFor();
@@ -222,6 +251,32 @@ async function check(browser, engine, width, height, language, journeys) {
     await page.goto(host);
     await page.locator('.brief-cover').waitFor();
     assert.equal(await page.locator('.phone-install').count(), 0);
+    // A tokenless trusted session may lose network authorization.
+    state.auth = false;
+    await page.locator('.refresh-brief').click();
+    await page.locator('#account-identity').waitFor();
+    if (width === 390) {
+      const login = async tab => {
+        await tab.locator('#account-identity').fill('reader');
+        await tab.locator('#account-password').fill('example');
+        await tab.locator('.auth-screen button[type=submit]').click();
+        await tab.locator('.brief-cover').waitFor();
+      };
+      await login(page);
+      const settings = await context.newPage();
+      await settings.route('**/*', route => fixture(route, state));
+      await settings.goto(host + 'settings?section=account');
+      const logout = settings.getByRole('button', { name: '退出', exact: true });
+      await logout.waitFor({ timeout: 6000 });
+      state.auth = false;
+      await logout.click();
+      await page.locator('#account-identity').waitFor();
+      assert.equal(await page.locator('.brief-cover').count(), 0);
+      await login(settings);
+      assert.equal(new URL(settings.url()).pathname, '/podcast/today');
+      assert.equal(await settings.locator('.settings-tabs').count(), 0);
+      await settings.close();
+    }
     assert.equal(state.requests.some(([path]) => path.endsWith('/generate')), false);
     assert.deepEqual(errors, []);
   } catch (error) {

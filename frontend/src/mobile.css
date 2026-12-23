@@ -231,6 +231,8 @@
   .app-shell input[type=search] { min-height: 44px; }
   .app-shell .app-page-content [aria-label="Open menu"], .app-shell .app-page-content [aria-label="打开菜单"] { display: none; }
   .app-shell .desktop-locale, .app-shell .subscriptions-page > .view-toolbar { display: none; }
+  .app-shell .task-launcher, .app-shell .player-bar .player-volume { display: none; }
+  .app-shell .task-panel { inset: 0; z-index: 67; width: 100% !important; height: 100dvh !important; max-width: none; max-height: none; border: 0; border-radius: 0; padding: env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px); }
   .subscriptions-page > div:first-child, .recent-page > div:first-child { background: var(--brief-bg); border: 0; padding: 13px 16px 12px; }
   .subscriptions-page > div:first-child p, .recent-page > div:first-child p { color: #afabbf; }
   .recent-page > div:first-child h1, .subscriptions-page > div:first-child h2 { font-size: 26px; letter-spacing: -.04em; line-height: 1.32; }

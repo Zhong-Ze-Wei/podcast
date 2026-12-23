@@ -247,8 +247,8 @@ export default function DailyReportsView({ date, revision, userId, canGenerate, 
           {!digest?.items?.length && <div className="daily-state">
             <CalendarDays size={26} />
             <h2>{t('mobile.noIssue')}</h2>
-            {archive.find(row => !row.digest_only && row.date !== issueDate) && <button className="studio-control" disabled={generating}
-              onClick={() => selectDate(archive.find(row => !row.digest_only && row.date !== issueDate).date)}>{t('dailyReader.readLatest')} <ArrowRight size={16} /></button>}
+            {archive[0] && archive[0].date !== issueDate && <button className="studio-control" disabled={generating}
+              onClick={() => onDate(null)}>{t('dailyReader.readLatest')} <ArrowRight size={16} /></button>}
           </div>}
         </> : !error && <section className="daily-state">
           <CalendarDays size={26} />
