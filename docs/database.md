@@ -234,6 +234,12 @@ B站字幕入库前过四重校验（时间轴/密度/字数/标题词窗）+ �
 
 ---
 
+## 日报与节目归档
+
+- `daily_digests` 以 UTC+8 自然日字符串作为 `_id`，保存 `date`、`items`、`episode_count`、`feed_count`、`saved_at`、`revision`。只保存简短摘录。已有快照按旧 `revision` 条件更新。零节目快照记录检查结果，不占据最新可读期。
+- `daily_reports` 按 `date` 保存编辑版，`daily_notes` 按 `key` 复用素材笔记。`daily_report_runs` 按日期记录互斥租约、自动尝试次数、最后尝试时间和材料指纹。节目归档与编辑版单独存放，更新归档不会替换已有编辑版。
+- `episodes` 的 `created_at`、`_id` 倒序联合索引用于迟到节目查询。`transcripts` 通过 `episode_id` 升序、`_id` 倒序联合索引批量读取缺少简介的节目文稿。
+
 ## settings
 
 **全局键值存储，没有 per-user 配置**（治理决策 #3）。读取入口 `get_setting_model()`（无 owner）。
