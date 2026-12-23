@@ -8,6 +8,7 @@ from .decorators import current_owner_id, require_auth, require_role
 from .utils import success_response, error_response
 from ..services.ai_control import AI_DISABLED_MESSAGE, is_ai_analysis_enabled
 from ..services.daily_report_service import DailyReportService, ReportBusy
+from ..services.daily_digest import DailyDigest
 from ..services.transcript_search_service import TranscriptSearchService
 from ..services.transcript_chunk_service import TranscriptChunkService
 
@@ -26,6 +27,18 @@ def _valid_report_date(value):
         return False
 
 
+def _private_result(data):
+    response, status = success_response(data)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, status
+
+
+@daily_reports_bp.get("/daily-reports/live")
+@require_auth
+def live_brief():
+    return _private_result(DailyDigest(_db()).live())
+
+
 @daily_reports_bp.route("/daily-reports", methods=["GET"])
 @require_auth
 def get_daily_report():
@@ -34,17 +47,17 @@ def get_daily_report():
     if date_str and not _valid_report_date(date_str):
         return error_response("日期须为 YYYY-MM-DD", "INVALID_DATE", 400)
     force = request.args.get("force") in ("1", "true", "yes")
-    service = DailyReportService(_db())
     if force:
         return error_response("请通过生成接口更新日报", "USE_DAILY_GENERATION", 405)
-    result = service.read(date_str)
-    return success_response(result)
+    service = DailyDigest(_db()) if request.args.get("digest") == "1" else DailyReportService(_db())
+    return _private_result(service.read(date_str))
 
 
 @daily_reports_bp.route("/daily-reports/archive", methods=["GET"])
 @require_auth
 def daily_archive():
-    return success_response({"issues": DailyReportService(_db()).archive()})
+    service = DailyDigest(_db()) if request.args.get("digest") == "1" else DailyReportService(_db())
+    return _private_result({"issues": service.archive()})
 
 
 @daily_reports_bp.route("/daily-reports/pdf", methods=["GET"])

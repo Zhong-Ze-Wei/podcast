@@ -159,6 +159,7 @@ def ensure_indexes(db):
     db.episodes.create_index("has_summary")
     db.episodes.create_index([("feed_id", 1), ("is_read", 1)])
     db.episodes.create_index([("published", -1), ("_id", -1)])
+    db.episodes.create_index([("created_at", -1), ("_id", -1)])
     db.episodes.create_index([("feed_id", 1), ("published", -1), ("_id", -1)])
     for artifact in ("has_local_audio", "has_transcript", "has_summary"):
         db.episodes.create_index([(artifact, 1), ("published", -1), ("_id", -1)])

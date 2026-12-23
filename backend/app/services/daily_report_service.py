@@ -141,22 +141,29 @@ class DailyReportService:
             "text_hash": hashlib.sha256((text or summary).encode("utf-8")).hexdigest(),
         }
 
-    def collect(self, date_str=None, max_episodes=MAX_EPISODES):
-        target = date_str or default_report_date()
-        feeds = self._feed_titles()
+    def day_episodes(self, target, feeds, *, through=None):
+        """The live reader and the nightly editor must agree on local midnight."""
         day_start = datetime.combine(datetime.fromisoformat(target).date(), time.min, tzinfo=HONG_KONG)
         day_end = day_start + timedelta(days=1)
-        materials = []
         # Mongo stores BSON dates as UTC. Also accept older ISO strings.
         query = {"feed_id": {"$in": list(feeds)}, "$or": [
             {"published": {"$gte": day_start.astimezone(timezone.utc).replace(tzinfo=None),
                            "$lt": day_end.astimezone(timezone.utc).replace(tzinfo=None)}},
             {"published": {"$type": "string"}},
         ]}
-        for episode in self.db.episodes.find(query):
+        fields = {"feed_id": 1, "published": 1, "title": 1, "duration": 1, "summary": 1, "content": 1}
+        for episode in self.db.episodes.find(query, fields):
             local = _as_hk(episode.get("published"))
             if local is None or not (day_start <= local < day_end):
                 continue
+            if through is None or local <= through:
+                yield local, episode
+
+    def collect(self, date_str=None, max_episodes=MAX_EPISODES):
+        target = date_str or default_report_date()
+        feeds = self._feed_titles()
+        materials = []
+        for _, episode in self.day_episodes(target, feeds):
             material = self._episode_material(episode, feeds)
             if material:
                 materials.append(material)
@@ -533,8 +540,24 @@ def _eligible(existing, state, local, limit, cooldown):
             and state.get("attempts", 0) < limit
         )
     attempts = state.get("attempts", existing.get("auto_attempts", 0))
-    last = state.get("attempted_at") or (existing.get("updated_at") if attempts else None)
-    return attempts < limit and (not last or local - _as_hk(last) >= timedelta(minutes=cooldown))
+    if attempts >= limit:
+        return False
+    retry = next_retry_at(existing, state, cooldown)
+    return retry is None or local >= retry
+
+
+def next_retry_at(existing, state, cooldown=AUTO_DAILY_RETRY_COOLDOWN_MINUTES):
+    """Keep two of the four calls for the morning and the afternoon feed cycles."""
+    attempts = state.get("attempts", existing.get("auto_attempts", 0))
+    last = _as_hk(state.get("attempted_at") or (existing.get("updated_at") if attempts else None))
+    if not last:
+        return None
+    retry = last + timedelta(minutes=cooldown)
+    target = existing.get("date") or state.get("_id")
+    if target and attempts in (2, 3):
+        morning = datetime.fromisoformat(target).date() + timedelta(days=1)
+        retry = max(retry, datetime.combine(morning, time(7 if attempts == 2 else 13), HONG_KONG))
+    return retry
 
 
 def _generate_day(db, day, local, limit, cooldown):
@@ -602,12 +625,13 @@ def start_daily_report_scheduler(app):
     """One background thread per app. Restarts are covered by the persisted lease."""
     def run():
         import time as timer
+        from .daily_digest import run_daily_cycle
 
         timer.sleep(30)
         while True:
             try:
                 with app.app_context():
-                    report = generate_previous_day(app.db, lookback_days=BACKFILL_DAYS)
+                    report = run_daily_cycle(app.db)
                     if report:
                         logger.info("日报 %s %s，自动尝试 %d", report["date"],
                                     report["editions"]["beta1"]["status"], report["auto_attempts"])
